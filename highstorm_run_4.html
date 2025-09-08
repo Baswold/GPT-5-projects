@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Highstorm Run — Dusk Build</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#152135; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, sans-serif; }
+    #overlay { position: fixed; inset: 0; display: grid; place-items: center; gap: 18px; background: radial-gradient(120% 120% at 50% -10%, rgba(21,33,53,0.95), rgba(10,16,28,0.98)); color: #d7e9ff; z-index: 100; text-align:center }
+    #overlay button { padding: 14px 22px; border: 0; border-radius: 12px; background: #1f6feb; color: white; font-weight: 700; cursor: pointer; box-shadow: 0 6px 24px rgba(31,111,235,0.35); }
+    #hud { position: fixed; left: 14px; top: 14px; color: #d7e9ff; font: 12px/1.4 system-ui, sans-serif; display:flex; flex-direction:column; gap:8px; pointer-events:none; background: rgba(0,0,0,0.28); padding: 10px; border-radius: 8px; }
+    .bar { width: 240px; height: 12px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,0.08) inset; }
+    .bar > div { height: 100%; width: 50%; background: linear-gradient(90deg,#8fc8ff,#6db4ff,#aee0ff); }
+    #status { position: fixed; right: 14px; top: 14px; color:#d7e9ff; text-align:right; font: 12px/1.4 system-ui, sans-serif; background: rgba(0,0,0,0.28); padding: 10px; border-radius: 8px; }
+    #crosshair { position: fixed; left:50%; top:50%; width:8px; height:8px; margin-left:-4px; margin-top:-4px; border:2px solid rgba(255,255,255,0.7); border-radius:50%; box-shadow: 0 0 8px rgba(173,216,255,0.7); pointer-events:none }
+    #toast { position: fixed; bottom: 20px; left:50%; transform: translateX(-50%); color:#e8f3ff; background: rgba(16,25,40,0.95); padding:10px 14px; border-radius:10px; font: 12px/1.4 system-ui; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div>
+      <h1 style="margin:0 0 6px">Highstorm Run — Dusk</h1>
+      <div style="opacity:.9;max-width:720px">WASD/Arrows move, click to look. Space: Lashing. Shift: Sprint. E: Inhale. R: Burst. Storm starts after 5s.</div>
+    </div>
+    <button id="startBtn">Begin</button>
+    <div id="loadMsg" style="font-size:12px;opacity:.8"></div>
+  </div>
+
+  <div id="hud" hidden>
+    <div>Stormlight</div>
+    <div class="bar"><div id="stormlightFill"></div></div>
+    <div>Storm distance</div>
+    <div class="bar"><div id="stormDistFill" style="background:linear-gradient(90deg,#ff6b6b,#ffa366,#ffd166)"></div></div>
+  </div>
+
+  <div id="status" hidden>
+    <div>Wind: <span id="wind">calm</span></div>
+    <div>Speed: <span id="spd">0</span> m/s</div>
+    <div>Storm: <span id="storm">—</span></div>
+  </div>
+
+  <div id="crosshair" hidden></div>
+  <div id="toast" hidden></div>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+  (function(){
+    const startBtn = document.getElementById('startBtn');
+    const overlay = document.getElementById('overlay');
+    const hud = document.getElementById('hud');
+    const status = document.getElementById('status');
+    const crosshair = document.getElementById('crosshair');
+    const stormFill = document.getElementById('stormDistFill');
+    const lightFill = document.getElementById('stormlightFill');
+
+    function toast(msg, ms=2200){ const t=document.getElementById('toast'); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true, ms); }
+
+    if (typeof THREE === 'undefined'){ document.getElementById('loadMsg').textContent = 'Failed to load three.js.'; startBtn.disabled = true; return; }
+
+    const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x33465f, 0.0022);
+    const camera = new THREE.PerspectiveCamera(74, innerWidth/innerHeight, 0.1, 3000); camera.position.set(0,4,0);
+    const renderer = new THREE.WebGLRenderer({ antialias:true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setClearColor(0x223146, 1); document.body.appendChild(renderer.domElement);
+
+    const hemi = new THREE.HemisphereLight(0xcfe4ff, 0x1a2230, 0.6); scene.add(hemi);
+    const sun = new THREE.DirectionalLight(0xbfd6ff, 0.9); sun.position.set(-180,240,-120); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048); scene.add(sun);
+
+    const ground = new THREE.Group(); scene.add(ground);
+    const plateauMat = new THREE.MeshStandardMaterial({ color:0x526177, roughness:0.9 });
+    const rockMat = new THREE.MeshStandardMaterial({ color:0x495364, roughness:1 });
+
+    const basePlane = new THREE.Mesh(new THREE.PlaneGeometry(3000,3000), new THREE.MeshStandardMaterial({color:0x2b3547, roughness:1}));
+    basePlane.rotation.x = -Math.PI/2; basePlane.position.y = -2; basePlane.receiveShadow = true; scene.add(basePlane);
+
+    const rows=12, cols=36, gap=10, tile=34; const solids=[];
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const x=(r-rows/2)*(tile+gap), z= -c*(tile+gap);
+      const nearStart = c<2;
+      const isChasm = !nearStart && Math.random()<0.18 && c<cols-3;
+      if(!isChasm){
+        const h = 2 + Math.random()*2.5; const p=new THREE.Mesh(new THREE.BoxGeometry(tile,h,tile), plateauMat);
+        p.position.set(x, h/2 - 2, z); p.castShadow=p.receiveShadow=true; p.userData={type:'plateau', size:tile, height:h};
+        ground.add(p); solids.push(p);
+        if(Math.random()<0.35){ const rsz=2+Math.random()*3.5; const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(rsz), rockMat); rock.position.set(x+(Math.random()-0.5)*tile*0.6, p.position.y+rsz*0.5, z+(Math.random()-0.5)*tile*0.6); rock.castShadow=rock.receiveShadow=true; rock.userData={type:'rock', radius:rsz}; ground.add(rock); solids.push(rock); }
+      }
+    }
+
+    const shelterGeo = new THREE.CylinderGeometry(5, 5, 28, 16);
+    const shelterMat = new THREE.MeshStandardMaterial({color:0x6ea0d3, roughness:.55, metalness:.12, emissive:0x71b8ff, emissiveIntensity:0.5});
+    const shelter = new THREE.Mesh(shelterGeo, shelterMat);
+    shelter.position.set(0,9, -(cols-2)*(tile+gap)); shelter.castShadow=shelter.receiveShadow=true; scene.add(shelter);
+    const caveGlow = new THREE.PointLight(0x9fd4ff, 6.5, 140, 1.6); caveGlow.position.copy(shelter.position).add(new THREE.Vector3(0,10,7)); scene.add(caveGlow);
+    const caveAura = new THREE.Mesh(new THREE.SphereGeometry(7,20,20), new THREE.MeshBasicMaterial({color:0x9fd4ff, transparent:true, opacity:0.22})); caveAura.position.copy(shelter.position).add(new THREE.Vector3(0,8,7)); scene.add(caveAura);
+
+    const stormGroup = new THREE.Group(); scene.add(stormGroup);
+    const wallGeo = new THREE.PlaneGeometry(600,260,60,24);
+    const wallMat = new THREE.ShaderMaterial({ transparent:true, side:THREE.DoubleSide,
+      uniforms:{ time:{value:0}, opacity:{value:0.86} },
+      vertexShader:`varying vec2 vUv; uniform float time; void main(){ vUv=uv; vec3 p=position; p.z += sin(position.x*0.025+time*2.0)*3.0 + sin(position.y*0.035+time*1.6)*2.0; p.x += sin(position.y*0.02+time)*4.0; gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
+      fragmentShader:`varying vec2 vUv; uniform float opacity; uniform float time; void main(){ vec3 top=vec3(0.30,0.45,0.70); vec3 bot=vec3(0.46,0.58,0.80); vec3 col=mix(bot,top,vUv.y); float band=smoothstep(0.25,0.95,vUv.y); float flick=0.92+0.08*sin(time*8.0); gl_FragColor=vec4(col, opacity*band*flick); }`
+    });
+    const stormWall = new THREE.Mesh(wallGeo, wallMat); stormWall.position.set(0,120,-180); stormGroup.add(stormWall);
+
+    const rainCount=3600, rainGeo=new THREE.BufferGeometry(), rainPos=new Float32Array(rainCount*3);
+    for(let i=0;i<rainCount;i++){ rainPos[i*3]=(Math.random()-0.5)*340; rainPos[i*3+1]=Math.random()*180+20; rainPos[i*3+2]=(Math.random()-0.5)*340-60; }
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos,3));
+    const rain=new THREE.Points(rainGeo,new THREE.PointsMaterial({color:0x7fb8ff, size:0.06, transparent:true, opacity:0.55})); scene.add(rain);
+
+    const bolts = new THREE.Group(); scene.add(bolts); let boltTimer=0; const tempLights=[];
+    function lightning(){ const seg=12, pts=[]; let y=200; const x=(Math.random()-0.5)*260; const z=stormWall.position.z+ (Math.random()-0.5)*80; for(let i=0;i<seg;i++){ pts.push(x+(Math.random()-0.5)*2, y, z+(Math.random()-0.5)*2); y-=200/seg; } const g=new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts,3)); const l=new THREE.Line(g,new THREE.LineBasicMaterial({color:0x8ac6ff,transparent:true,opacity:1})); l.userData.life=0.18; bolts.add(l); const flash=new THREE.PointLight(0x9fd4ff,5,220,2); flash.position.set(x,80,z); flash.userData.life=0.12; scene.add(flash); tempLights.push(flash); }
+
+    let pointerLocked=false, yaw=0, pitch=0; let velocity=new THREE.Vector3();
+    let stormlight=80, maxStormlight=100; let floating=false; let stormZ=stormWall.position.z, stormSpeed=0, gameTime=0; let stormActive=false; let anyMovement=false;
+
+    const lashingFX = new THREE.Group(); scene.add(lashingFX);
+    const lashLight = new THREE.PointLight(0x9fd4ff, 0, 36); lashingFX.add(lashLight);
+    const ringGeo = new THREE.RingGeometry(1.0,1.8,64); const ringMat = new THREE.MeshBasicMaterial({color:0x88ccff, transparent:true, opacity:0}); const ring = new THREE.Mesh(ringGeo, ringMat); ring.rotation.x = -Math.PI/2; lashingFX.add(ring);
+    const sparkCount=300, sparkGeo=new THREE.BufferGeometry(), sparkPos=new Float32Array(sparkCount*3), sparkVel=new Float32Array(sparkCount*3);
+    for(let i=0;i<sparkCount;i++){ sparkPos[i*3]=0; sparkPos[i*3+1]=0; sparkPos[i*3+2]=0; sparkVel[i*3]=(Math.random()-0.5)*2; sparkVel[i*3+1]=Math.random()*6+4; sparkVel[i*3+2]=(Math.random()-0.5)*2; }
+    sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos,3));
+    const sparks=new THREE.Points(sparkGeo,new THREE.PointsMaterial({color:0xbfe6ff, size:0.08, transparent:true, opacity:0.9, depthWrite:false})); lashingFX.add(sparks);
+
+    startBtn.addEventListener('click', ()=>{ overlay.remove(); hud.hidden=false; status.hidden=false; crosshair.hidden=false; renderer.domElement.requestPointerLock(); setTimeout(()=>{ stormActive=true; }, 5000); });
+    document.addEventListener('pointerlockchange', ()=>{ pointerLocked = (document.pointerLockElement===renderer.domElement); });
+
+    const keys={w:false,a:false,s:false,d:false,shift:false};
+    addEventListener('keydown', e=>{ if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault(); if(e.code==='KeyW'||e.code==='ArrowUp'){ keys.w=true; anyMovement=true; } if(e.code==='KeyA'||e.code==='ArrowLeft'){ keys.a=true; anyMovement=true; } if(e.code==='KeyS'||e.code==='ArrowDown'){ keys.s=true; anyMovement=true; } if(e.code==='KeyD'||e.code==='ArrowRight'){ keys.d=true; anyMovement=true; } if(e.code==='ShiftLeft'||e.code==='ShiftRight') keys.shift=true; if(e.code==='Space'){ floating=!floating; if(!floating){ ring.material.opacity=0; } } if(e.code==='KeyE'){ stormlight=Math.min(maxStormlight, stormlight+12); } if(e.code==='KeyR'&&stormlight>=12){ const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); f.y=0; f.normalize(); velocity.add(f.multiplyScalar(26)); stormlight-=12; } });
+    addEventListener('keyup', e=>{ if(e.code==='KeyW'||e.code==='ArrowUp') keys.w=false; if(e.code==='KeyA'||e.code==='ArrowLeft') keys.a=false; if(e.code==='KeyS'||e.code==='ArrowDown') keys.s=false; if(e.code==='KeyD'||e.code==='ArrowRight') keys.d=false; if(e.code==='ShiftLeft'||e.code==='ShiftRight') keys.shift=false; });
+    addEventListener('mousemove', e=>{ if(!pointerLocked) return; yaw -= e.movementX*0.002; pitch -= e.movementY*0.002; pitch=Math.max(-Math.PI/2.5, Math.min(Math.PI/2.5, pitch)); });
+    addEventListener('resize', ()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
+
+    function groundHeightAt(x,z){ let gy=-Infinity, found=false; for(const o of solids){ if(o.userData&&o.userData.type==='plateau'){ const half=(o.userData.size||tile)/2; if(Math.abs(x-o.position.x)<=half && Math.abs(z-o.position.z)<=half){ const top=o.position.y+(o.userData.height||2)/2; if(top>gy){ gy=top; found=true; } } } } return found?gy:-2; }
+    function collideRocks(pos){ for(const o of solids){ if(o.userData&&o.userData.type==='rock'){ const dx=pos.x-o.position.x, dz=pos.z-o.position.z; const rad=(o.userData.radius||2)+1.0; if(dx*dx+dz*dz < rad*rad) return true; } } return false; }
+
+    let last=performance.now()/1000;
+    function animate(){
+      requestAnimationFrame(animate);
+      const now=performance.now()/1000, dt=Math.min(0.033, now-last); last=now; gameTime+=dt;
+
+      wallMat.uniforms.time.value = now;
+      if(stormActive){ stormSpeed = Math.min(28, (stormSpeed||10) + 0.12); stormZ += (stormSpeed*dt); stormWall.position.z = stormZ; }
+
+      camera.rotation.set(pitch, yaw, 0, 'YXZ');
+
+      const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); f.y=0; f.normalize();
+      const r=new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion); r.y=0; r.normalize();
+      const dir=new THREE.Vector3();
+      let forwardWeight = (keys.w?1.0:0) - (keys.s?0.9:0); if(forwardWeight<0) forwardWeight=0;
+      if(forwardWeight>0) dir.addScaledVector(f, forwardWeight);
+      if(keys.a) dir.sub(r);
+      if(keys.d) dir.add(r);
+      if(dir.lengthSq()>0) dir.normalize();
+      const base=18*(stormlight>0?1:0.8)*(keys.shift?1.5:1.0);
+      velocity.add(dir.multiplyScalar(base*dt*60));
+      const horiz=new THREE.Vector3(velocity.x,0,velocity.z); if(horiz.length()>24*(keys.shift?1.2:1.0)){ horiz.setLength(24*(keys.shift?1.2:1.0)); velocity.x=horiz.x; velocity.z=horiz.z; }
+      velocity.multiplyScalar(floating?0.96:0.88);
+      if(!floating || stormlight<=0){ velocity.y -= 28*dt; if(floating && stormlight<=0){ floating=false; } } else { velocity.y = Math.min(15, velocity.y + 7*dt); }
+
+      const next=camera.position.clone().addScaledVector(velocity, dt);
+      const gy=groundHeightAt(next.x,next.z), FEET=1.0; if(next.y <= gy+FEET){ next.y=gy+FEET; velocity.y=0; }
+      if(!collideRocks(next)) camera.position.copy(next); else { velocity.x*=0.2; velocity.z*=0.2; }
+      if(camera.position.y < -12){ camera.position.y=2; velocity.y=0; stormlight=Math.max(0, stormlight-10); }
+
+      const rp=rain.geometry.attributes.position; for(let i=0;i<rainCount;i++){ let x=rp.getX(i), y=rp.getY(i), z=rp.getZ(i); x += 2*dt; y -= 20*dt; z += -5*dt; if(y<-5){ x=camera.position.x+(Math.random()-0.5)*180; y=120+Math.random()*60; z=camera.position.z-40+(Math.random()-0.5)*140; } rp.setXYZ(i,x,y,z); } rp.needsUpdate=true;
+
+      const stormDist = Math.abs(camera.position.z - stormZ); const intensity = Math.max(0, Math.min(1,(220-stormDist)/220));
+      boltTimer -= dt; if(boltTimer<=0){ if(Math.random()<0.5) lightning(); boltTimer = 1.1 - intensity*0.5; }
+      for(let i=bolts.children.length-1;i>=0;i--){ const b=bolts.children[i]; b.userData.life -= dt; b.material.opacity = Math.max(0, b.userData.life/0.18); if(b.userData.life<=0) bolts.remove(b); }
+      for(let i=tempLights.length-1;i>=0;i--){ const L=tempLights[i]; L.userData.life -= dt; L.intensity = Math.max(0, L.userData.life*40); if(L.userData.life<=0){ scene.remove(L); tempLights.splice(i,1); } }
+
+      stormlight = Math.max(0, Math.min(maxStormlight, stormlight - (floating?4.5*dt:0) - (keys.shift && (keys.w||keys.a||keys.s||keys.d)?1.6*dt:0)));
+      lightFill.style.width = (100*stormlight/maxStormlight)+'%';
+      stormFill.style.width = (100*Math.max(0, Math.min(1, (360-stormDist)/360)))+'%';
+      document.getElementById('spd').textContent = velocity.length().toFixed(1);
+      document.getElementById('wind').textContent = intensity<0.2?'breeze': intensity<0.5?'gusty': intensity<0.8?'gale':'STORM';
+      document.getElementById('storm').textContent = stormDist>180?'distant': stormDist>90?'near':'imminent';
+
+      lashingFX.position.copy(camera.position);
+      lashLight.intensity = floating? 4.0 : 0;
+      ring.material.opacity = floating? 0.6 : Math.max(0, ring.material.opacity-1.5*dt);
+      ring.scale.setScalar(floating? 1+0.22*Math.sin(now*8): Math.max(1, ring.scale.x-0.8*dt));
+      const sp = sparkGeo.attributes.position.array; for(let i=0;i<sparkCount;i++){ sp[i*3] += sparkVel[i*3]*dt; sp[i*3+1] += sparkVel[i*3+1]*dt; sp[i*3+2] += sparkVel[i*3+2]*dt; if(sp[i*3+1]>4 || !floating){ sp[i*3]= (Math.random()-0.5)*0.6; sp[i*3+1]= 0; sp[i*3+2]= (Math.random()-0.5)*0.6; } } sparkGeo.attributes.position.needsUpdate = true; sparks.material.opacity = floating? 0.95 : Math.max(0, sparks.material.opacity-2*dt);
+
+      const toShelter = shelter.position.distanceTo(camera.position);
+      const entrance = new THREE.Vector3(shelter.position.x, 4, shelter.position.z + 7);
+      const toEntrance = entrance.distanceTo(camera.position);
+      if(stormActive && stormDist < 8){ end(false); return; }
+      if(toShelter < 14 || toEntrance < 6){ end(true); return; }
+
+      renderer.render(scene, camera);
+    }
+
+    function end(win){ hud.hidden=true; status.hidden=true; crosshair.hidden=true; const panel=document.createElement('div'); panel.style.cssText='position:fixed;inset:0;display:grid;place-items:center;background:rgba(10,16,28,.94);color:#d7e9ff;font:16px system-ui'; panel.innerHTML=`<div style="text-align:center"><h2 style="margin:0 0 10px">${win?'Sheltered!':'Swept Away'}</h2><p style="opacity:.85">${win?'You made it into the glowing cave.':'The stormwall overtook you.'}</p><button style="padding:10px 14px;border:0;border-radius:10px;background:#1f6feb;color:#fff;font-weight:700;cursor:pointer" onclick="location.reload()">Run Again</button></div>`; document.body.appendChild(panel); }
+
+    animate();
+  })();
+  </script>
+</body>
+</html>

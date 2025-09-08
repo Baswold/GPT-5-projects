@@ -1,0 +1,585 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Highstorm Run — Three.js Only (No Fallback)</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#0b0f1a; overflow: hidden; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, sans-serif; }
+    #overlay { position: fixed; inset: 0; display: grid; place-items: center; gap: 18px; background: radial-gradient(100% 100% at 50% 0%, rgba(7,10,18,0.96), rgba(0,0,0,0.98)); color: #d7e9ff; z-index: 100; text-align:center }
+    #overlay button { padding: 14px 22px; border: 0; border-radius: 12px; background: #1f6feb; color: white; font-weight: 700; cursor: pointer; box-shadow: 0 6px 24px rgba(31,111,235,0.35); }
+    #hud { position: fixed; left: 14px; top: 14px; color: #d7e9ff; font: 12px/1.4 system-ui, sans-serif; display:flex; flex-direction:column; gap:8px; pointer-events:none; background: rgba(0,0,0,0.28); padding: 10px; border-radius: 8px; }
+    .bar { width: 240px; height: 12px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,0.08) inset; }
+    .bar > div { height: 100%; width: 50%; background: linear-gradient(90deg,#9bd5ff,#74b2ff,#a9d6ff); }
+    #status { position: fixed; right: 14px; top: 14px; color:#bcd7ff; text-align:right; font: 12px/1.4 system-ui, sans-serif; background: rgba(0,0,0,0.28); padding: 10px; border-radius: 8px; }
+    #controls { position: fixed; left: 14px; bottom: 14px; color:#bcd7ff; font: 11px/1.3 system-ui, sans-serif; background: rgba(0,0,0,0.28); padding: 8px; border-radius: 8px; }
+    #crosshair { position: fixed; left:50%; top:50%; width:8px; height:8px; margin-left:-4px; margin-top:-4px; border:2px solid rgba(255,255,255,0.7); border-radius:50%; box-shadow: 0 0 8px rgba(173,216,255,0.7); pointer-events:none }
+    #toast { position: fixed; bottom: 20px; left:50%; transform: translateX(-50%); color:#e8f3ff; background: rgba(16,25,40,0.95); padding:10px 14px; border-radius:10px; font: 12px/1.4 system-ui; box-shadow: 0 8px 30px rgba(0,0,0,.45); }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <div>
+      <h1 style="margin:0 0 6px">⚡ Highstorm Run</h1>
+      <div style="opacity:.9;max-width:680px">Three.js only build — no canvas fallback. WASD/Arrows to move, Mouse to look (after click), Space = Lashing (hold to fly high), Shift = Sprint, E = Breathe stormlight, R = Burst, Q = Draw from gemstones, F = Pick up gems, G = Infuse gem, H = Draw from inventory.</div>
+    </div>
+    <button id="startBtn">Bind the Winds</button>
+    <div id="loadMsg" style="font-size:12px;opacity:.8"></div>
+  </div>
+
+  <div id="hud" hidden>
+    <div>Stormlight</div>
+    <div class="bar"><div id="stormlightFill"></div></div>
+    <div>Storm distance</div>
+    <div class="bar"><div id="stormDistFill" style="background:linear-gradient(90deg,#ff6b6b,#ffa366,#ffd166)"></div></div>
+    <div>Carried gems: <span id="gemCount">0</span></div>
+    <div id="stormSurvival" style="display:none;color:#ff6b6b">Storm survival: <span id="survivalTime">10</span>s</div>
+  </div>
+
+  <div id="status" hidden>
+    <div>Wind: <span id="wind">calm</span></div>
+    <div>Speed: <span id="spd">0</span> m/s</div>
+    <div>Storm: <span id="storm">—</span></div>
+  </div>
+  
+  <div id="controls" hidden>
+    <div>Q - Draw from gemstone</div>
+    <div>E - Breathe stormlight</div>
+    <div>Hold Space - Lash upward</div>
+    <div>R - Stormlight burst</div>
+    <div>F - Pick up gemstone</div>
+    <div>G - Infuse gem with stormlight</div>
+    <div>H - Draw from carried gem</div>
+  </div>
+
+  <div id="crosshair" hidden></div>
+  <div id="toast" hidden></div>
+
+  <!-- Three.js ONLY (no fallback) -->
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script>
+  // ===== Strict 3D build (no fallback) =====
+  (function(){
+    const startBtn = document.getElementById('startBtn');
+    const overlay = document.getElementById('overlay');
+    const hud = document.getElementById('hud');
+    const status = document.getElementById('status');
+    const crosshair = document.getElementById('crosshair');
+    const stormFill = document.getElementById('stormDistFill');
+    const lightFill = document.getElementById('stormlightFill');
+
+    function toast(msg, ms=2200){ const t=document.getElementById('toast'); t.textContent=msg; t.hidden=false; clearTimeout(toast._t); toast._t=setTimeout(()=>t.hidden=true, ms); }
+
+    if (typeof THREE === 'undefined'){
+      document.getElementById('loadMsg').textContent = 'Failed to load three.js. Serve this file via HTTP and ensure the CDN is reachable.';
+      startBtn.disabled = true; return;
+    }
+
+    // Scene
+    const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x0b0f1a, 0.004);
+    const camera = new THREE.PerspectiveCamera(74, innerWidth/innerHeight, 0.1, 3000); camera.position.set(0,4,0);
+    const renderer = new THREE.WebGLRenderer({ antialias:true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.setClearColor(0x0b0f1a, 1); document.body.appendChild(renderer.domElement);
+
+    // Lights
+    scene.add(new THREE.HemisphereLight(0x8fb9ff, 0x203040, 0.45));
+    const sun = new THREE.DirectionalLight(0x9fc4ff, 1.1); sun.position.set(-120,160,-80); sun.castShadow=true; sun.shadow.mapSize.set(2048,2048); scene.add(sun);
+    
+    // Additional atmospheric lighting
+    const rimLight = new THREE.DirectionalLight(0x7a9fff, 0.3);
+    rimLight.position.set(100, 50, 120);
+    scene.add(rimLight);
+
+    // Terrain
+    const ground = new THREE.Group(); scene.add(ground);
+    const plateauMat = new THREE.MeshStandardMaterial({ color:0x3b3f45, roughness:0.95 });
+    const rockMat = new THREE.MeshStandardMaterial({ color:0x50555f, roughness:1 });
+    const rows=20, cols=50, gap=10, tile=34; const solids=[];
+    let lastGeneratedZ = -(cols-1)*(tile+gap); // Track the farthest Z we've generated terrain
+    // Generate initial terrain
+    for(let c=0;c<cols;c++) for(let r=0;r<rows;r++){
+      const x=(r-rows/2)*(tile+gap), z= -c*(tile+gap);
+      const isChasm = Math.random()<0.18 && c>1 && c<cols-3;
+      if(!isChasm){
+        const h = 2 + Math.random()*2.5; const p=new THREE.Mesh(new THREE.BoxGeometry(tile,h,tile), plateauMat);
+        p.position.set(x, h/2 - 2, z); p.castShadow=p.receiveShadow=true; p.userData={type:'plateau', size:tile, height:h};
+        ground.add(p); solids.push(p);
+        if(Math.random()<0.35){ const rsz=2+Math.random()*3.5; const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(rsz), rockMat); rock.position.set(x+(Math.random()-0.5)*tile*0.6, p.position.y+rsz*0.5, z+(Math.random()-0.5)*tile*0.6); rock.castShadow=rock.receiveShadow=true; rock.userData={type:'rock', radius:rsz}; ground.add(rock); solids.push(rock); }
+        // Add stormlight-infused gemstones that can be drawn from
+        if(Math.random()<0.15){ 
+          const gemGeo = new THREE.OctahedronGeometry(1.5);
+          const gemMat = new THREE.MeshStandardMaterial({color:0x4d8cff, emissive:0x2a4d80, transparent:true, opacity:0.9, metalness:0.3, roughness:0.1});
+          const gemstone = new THREE.Mesh(gemGeo, gemMat);
+          gemstone.position.set(x+(Math.random()-0.5)*tile*0.7, p.position.y+1.5, z+(Math.random()-0.5)*tile*0.7);
+          gemstone.castShadow = gemstone.receiveShadow = true;
+          gemstone.userData = {type:'gemstone', stormlight:30, maxStormlight:30, active:true};
+          ground.add(gemstone);
+          solids.push(gemstone);
+        }
+      }
+    }
+
+    // Shelter (CapsuleGeometry is NOT in r128 — use CylinderGeometry instead)
+    const shelterGeo = new THREE.CylinderGeometry(4, 4, 24, 12);
+    const shelterMat = new THREE.MeshStandardMaterial({color:0x5f7da6, roughness:.6, metalness:.1, emissive:0x1a2a3f});
+    const shelter = new THREE.Mesh(shelterGeo, shelterMat);
+    shelter.position.set(0,7, -(cols-2)*(tile+gap)); shelter.castShadow=shelter.receiveShadow=true; scene.add(shelter);
+    
+    // MASSIVE glowing beacon system - visible from far away
+    const beacon = new THREE.PointLight(0x7fb3ff, 25, 300, 0.8); 
+    beacon.position.copy(shelter.position).add(new THREE.Vector3(0,40,0)); scene.add(beacon);
+    
+    // Towering beam of light
+    const beamGeo = new THREE.CylinderGeometry(2, 8, 80, 16);
+    const beamMat = new THREE.MeshStandardMaterial({
+      color: 0x7fb3ff,
+      emissive: 0x4d8cff,
+      transparent: true,
+      opacity: 0.7,
+      emissiveIntensity: 1.5
+    });
+    const lightBeam = new THREE.Mesh(beamGeo, beamMat);
+    lightBeam.position.set(shelter.position.x, shelter.position.y + 40, shelter.position.z);
+    scene.add(lightBeam);
+    
+    // Additional massive glow lights around the shelter
+    const glowLights = [];
+    for(let i = 0; i < 8; i++) {
+      const angle = (i / 8) * Math.PI * 2;
+      const glowLight = new THREE.PointLight(0x4d8cff, 8, 80, 1.5);
+      glowLight.position.set(
+        shelter.position.x + Math.cos(angle) * 12,
+        shelter.position.y + 15,
+        shelter.position.z + Math.sin(angle) * 12
+      );
+      scene.add(glowLight);
+      glowLights.push(glowLight);
+    }
+    
+    // Giant light pillars around the area
+    for(let i = 0; i < 4; i++) {
+      const angle = (i / 4) * Math.PI * 2;
+      const pillar = new THREE.PointLight(0x7fb3ff, 15, 200, 1.2);
+      pillar.position.set(
+        shelter.position.x + Math.cos(angle) * 25,
+        shelter.position.y + 60,
+        shelter.position.z + Math.sin(angle) * 25
+      );
+      scene.add(pillar);
+      glowLights.push(pillar);
+    }
+    
+    // MASSIVE glowing particle effect around shelter
+    const glowParticleCount = 800;
+    const glowParticleGeo = new THREE.BufferGeometry();
+    const glowParticlePos = new Float32Array(glowParticleCount * 3);
+    for(let i = 0; i < glowParticleCount; i++) {
+      const angle = Math.random() * Math.PI * 2;
+      const radius = 10 + Math.random() * 40;
+      const height = Math.random() * 100;
+      glowParticlePos[i*3] = shelter.position.x + Math.cos(angle) * radius;
+      glowParticlePos[i*3+1] = shelter.position.y + height;
+      glowParticlePos[i*3+2] = shelter.position.z + Math.sin(angle) * radius;
+    }
+    glowParticleGeo.setAttribute('position', new THREE.BufferAttribute(glowParticlePos, 3));
+    const glowParticles = new THREE.Points(glowParticleGeo, new THREE.PointsMaterial({
+      color: 0x7fb3ff,
+      size: 1.5,
+      transparent: true,
+      opacity: 0.8,
+      blending: THREE.AdditiveBlending
+    }));
+    scene.add(glowParticles);
+    
+    // Add a giant glowing sphere around the cave for extra visibility
+    const auraGeo = new THREE.SphereGeometry(30, 16, 12);
+    const auraMat = new THREE.MeshStandardMaterial({
+      color: 0x4d8cff,
+      emissive: 0x2a4d80,
+      transparent: true,
+      opacity: 0.3,
+      emissiveIntensity: 0.8
+    });
+    const caveAura = new THREE.Mesh(auraGeo, auraMat);
+    caveAura.position.copy(shelter.position);
+    scene.add(caveAura);
+
+    // Storm (wall + particles + lightning)
+    const stormGroup = new THREE.Group(); scene.add(stormGroup);
+    const wallGeo = new THREE.PlaneGeometry(800,400,80,40);
+    const wallMat = new THREE.ShaderMaterial({ transparent:true, side:THREE.DoubleSide,
+      uniforms:{ time:{value:0}, opacity:{value:0.95} },
+      vertexShader:`varying vec2 vUv; uniform float time; void main(){ vUv=uv; vec3 p=position; p.z += sin(position.x*0.025+time*2.0)*4.0 + sin(position.y*0.035+time*1.6)*3.0; p.x += sin(position.y*0.02+time)*5.0; p.y += sin(position.x*0.03+time*1.2)*2.0; gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
+      fragmentShader:`varying vec2 vUv; uniform float opacity; uniform float time; void main(){ vec3 top=vec3(0.08,0.12,0.28); vec3 mid=vec3(0.12,0.17,0.35); vec3 bot=vec3(0.18,0.23,0.42); vec3 col=mix(bot,mid,smoothstep(0.0,0.6,vUv.y)); col=mix(col,top,smoothstep(0.4,1.0,vUv.y)); float band=smoothstep(0.1,0.95,vUv.y); float flick=0.88+0.12*sin(time*6.0+vUv.x*10.0); float electric=0.95+0.05*sin(time*20.0+vUv.y*30.0); gl_FragColor=vec4(col, opacity*band*flick*electric); }`
+    });
+    const stormWall = new THREE.Mesh(wallGeo, wallMat); stormWall.position.set(0,150,-140); stormGroup.add(stormWall);
+    
+    // Massive storm clouds behind the wall
+    const stormCloudGeo = new THREE.PlaneGeometry(1200, 600, 60, 30);
+    const stormCloudMat = new THREE.ShaderMaterial({ transparent:true, side:THREE.DoubleSide,
+      uniforms:{ time:{value:0}, opacity:{value:0.85} },
+      vertexShader:`varying vec2 vUv; uniform float time; void main(){ vUv=uv; vec3 p=position; p.z += sin(position.x*0.015+time*1.5)*8.0 + sin(position.y*0.025+time*1.2)*6.0; p.x += sin(position.y*0.018+time*0.8)*7.0; p.y += sin(position.x*0.012+time*1.0)*5.0; gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
+      fragmentShader:`varying vec2 vUv; uniform float opacity; uniform float time; void main(){ vec3 dark=vec3(0.02,0.03,0.08); vec3 mid=vec3(0.06,0.08,0.18); vec3 light=vec3(0.12,0.15,0.25); vec3 col=mix(dark,mid,smoothstep(0.2,0.7,vUv.y)); col=mix(col,light,smoothstep(0.6,0.9,vUv.y)); float turbulence=sin(vUv.x*20.0+time*3.0)*sin(vUv.y*15.0+time*2.5)*0.3+0.7; float flash=0.9+0.1*sin(time*4.0+vUv.x*8.0); gl_FragColor=vec4(col, opacity*turbulence*flash); }`
+    });
+    const stormClouds = new THREE.Mesh(stormCloudGeo, stormCloudMat); 
+    stormClouds.position.set(0,200,-300); stormGroup.add(stormClouds);
+    
+    // Additional cloud layers for depth
+    const backCloudGeo = new THREE.PlaneGeometry(1600, 800, 40, 20);
+    const backCloudMat = new THREE.ShaderMaterial({ transparent:true, side:THREE.DoubleSide,
+      uniforms:{ time:{value:0}, opacity:{value:0.6} },
+      vertexShader:`varying vec2 vUv; uniform float time; void main(){ vUv=uv; vec3 p=position; p.z += sin(position.x*0.01+time)*12.0; p.x += sin(position.y*0.008+time*0.6)*10.0; gl_Position = projectionMatrix*modelViewMatrix*vec4(p,1.0); }`,
+      fragmentShader:`varying vec2 vUv; uniform float opacity; uniform float time; void main(){ vec3 col=vec3(0.01,0.02,0.06); float noise=sin(vUv.x*10.0+time*2.0)*sin(vUv.y*8.0+time*1.8)*0.4+0.6; gl_FragColor=vec4(col, opacity*noise); }`
+    });
+    const backClouds = new THREE.Mesh(backCloudGeo, backCloudMat);
+    backClouds.position.set(0,250,-500); stormGroup.add(backClouds);
+
+    const rainCount=6000, rainGeo=new THREE.BufferGeometry(), rainPos=new Float32Array(rainCount*3);
+    for(let i=0;i<rainCount;i++){ rainPos[i*3]=(Math.random()-0.5)*400; rainPos[i*3+1]=Math.random()*160+20; rainPos[i*3+2]=(Math.random()-0.5)*400-60; }
+    rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos,3));
+    const rain=new THREE.Points(rainGeo,new THREE.PointsMaterial({color:0xaed7ff, size:0.08, transparent:true, opacity:0.75})); scene.add(rain);
+
+    const bolts = new THREE.Group(); scene.add(bolts); let boltTimer=0; const tempLights=[];
+    function lightning(){ const seg=14, pts=[]; let y=180; const x=(Math.random()-0.5)*260; const z=stormWall.position.z+ (Math.random()-0.5)*80; for(let i=0;i<seg;i++){ pts.push(x+(Math.random()-0.5)*2, y, z+(Math.random()-0.5)*2); y-=180/seg; } const g=new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts,3)); const l=new THREE.Line(g,new THREE.LineBasicMaterial({color:0xa7d9ff,transparent:true,opacity:1})); l.userData.life=0.18; bolts.add(l); const flash=new THREE.PointLight(0x9fd4ff,6,220,2); flash.position.set(x,60,z); flash.userData.life=0.12; scene.add(flash); tempLights.push(flash); }
+
+    // Player state & movement (no PointerLockControls dependency)
+    let pointerLocked=false, yaw=0, pitch=0; let velocity=new THREE.Vector3();
+    let stormlight=80, maxStormlight=100; let floating=false; let stormZ=stormWall.position.z, stormSpeed=8, gameTime=0, dist=0;
+    
+    // Gemstone inventory and storm survival
+    let carriedGems = []; // Array of {stormlight: number, maxStormlight: number}
+    let inStorm = false, stormSurvivalTime = 10;
+
+    startBtn.addEventListener('click', ()=>{ overlay.remove(); hud.hidden=false; status.hidden=false; crosshair.hidden=false; document.getElementById('controls').hidden=false; renderer.domElement.requestPointerLock(); });
+    document.addEventListener('pointerlockchange', ()=>{ pointerLocked = (document.pointerLockElement===renderer.domElement); if(pointerLocked) toast('Controls active — RUN!'); });
+
+    const keys={w:false,a:false,s:false,d:false,shift:false,space:false};
+    addEventListener('keydown', e=>{ if(['Space','ArrowUp','ArrowDown','ArrowLeft','ArrowRight'].includes(e.code)) e.preventDefault(); if(e.code==='KeyW'||e.code==='ArrowUp') keys.w=true; if(e.code==='KeyA'||e.code==='ArrowLeft') keys.a=true; if(e.code==='KeyS'||e.code==='ArrowDown') keys.s=true; if(e.code==='KeyD'||e.code==='ArrowRight') keys.d=true; if(e.code==='ShiftLeft'||e.code==='ShiftRight') keys.shift=true; if(e.code==='Space'){ keys.space=true; if(!floating){ floating=true; toast('Basic Lashing: ascend!'); } } if(e.code==='KeyE'){ if(stormlight >= 3) { stormlight = Math.min(maxStormlight, stormlight + 8); toast('Breathed in stormlight!'); } else { toast('Not enough stormlight to breathe'); } } if(e.code==='KeyR'&&stormlight>=12){ const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); velocity.add(f.multiplyScalar(26)); stormlight-=12; toast('Stormlight burst!'); } if(e.code==='KeyQ'){ drawFromNearestGemstone(); } if(e.code==='KeyF'){ pickupNearestGemstone(); } if(e.code==='KeyG'){ infuseCarriedGem(); } if(e.code==='KeyH'){ drawFromCarriedGem(); } });
+    addEventListener('keyup', e=>{ if(e.code==='KeyW'||e.code==='ArrowUp') keys.w=false; if(e.code==='KeyA'||e.code==='ArrowLeft') keys.a=false; if(e.code==='KeyS'||e.code==='ArrowDown') keys.s=false; if(e.code==='KeyD'||e.code==='ArrowRight') keys.d=false; if(e.code==='ShiftLeft'||e.code==='ShiftRight') keys.shift=false; if(e.code==='Space'){ keys.space=false; if(floating){ floating=false; toast('Gravity restored.'); } } });
+    addEventListener('mousemove', e=>{ if(!pointerLocked) return; yaw -= e.movementX*0.002; pitch -= e.movementY*0.002; pitch=Math.max(-Math.PI/2.5, Math.min(Math.PI/2.5, pitch)); });
+    addEventListener('resize', ()=>{ camera.aspect=innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth,innerHeight); });
+
+    function groundHeightAt(x,z){ let gy=-Infinity, found=false; for(const o of solids){ if(o.userData?.type==='plateau'){ const half=(o.userData.size||tile)/2; if(Math.abs(x-o.position.x)<=half && Math.abs(z-o.position.z)<=half){ const top=o.position.y+(o.userData.height||2)/2; if(top>gy){ gy=top; found=true; } } } } return found?gy:-10; }
+    function collideRocks(pos){ for(const o of solids){ if(o.userData?.type==='rock'){ const dx=pos.x-o.position.x, dz=pos.z-o.position.z; const rad=(o.userData.radius||2)+1.0; if(dx*dx+dz*dz < rad*rad) return true; } } return false; }
+
+    // Self-tests (kept minimal and non-intrusive)
+    console.group('%cSelf‑tests','color:#9bd5ff');
+    console.assert(typeof THREE !== 'undefined', 'THREE present');
+    console.assert(renderer.getContext() !== null, 'WebGL context acquired');
+    console.assert(stormWall.position.z < 0, 'Storm wall spawned in front');
+    console.assert(typeof THREE.CylinderGeometry === 'function', 'CylinderGeometry available (r128)');
+    console.assert(shelter instanceof THREE.Mesh && shelter.geometry.type.indexOf('Cylinder')!==-1, 'Shelter uses CylinderGeometry');
+    console.groupEnd();
+
+    let last=performance.now()/1000;
+    function animate(){
+      requestAnimationFrame(animate);
+      const now=performance.now()/1000, dt=Math.min(0.033, now-last); last=now; gameTime+=dt;
+
+      // Storm shader + advance
+      wallMat.uniforms.time.value = now;
+      stormCloudMat.uniforms.time.value = now;
+      backCloudMat.uniforms.time.value = now;
+      // Storm doesn't move for first 10 seconds
+      if(gameTime > 10) {
+        stormSpeed = Math.min(25, 8 + (gameTime-10)*0.15);
+        stormZ += stormSpeed*dt;
+        
+        // Generate more terrain ahead of player if they're moving forward
+        const playerZ = camera.position.z;
+        // Generate new terrain when player gets within 300 units of the current edge
+        while(playerZ < lastGeneratedZ + 300) {
+          const newZ = lastGeneratedZ - (tile+gap);
+          // Generate a new strip of terrain
+          for(let r=0; r<rows; r++) {
+            const x = (r-rows/2)*(tile+gap);
+            const isChasm = Math.random()<0.18;
+            if(!isChasm) {
+              const h = 2 + Math.random()*2.5; 
+              const p = new THREE.Mesh(new THREE.BoxGeometry(tile,h,tile), plateauMat);
+              p.position.set(x, h/2 - 2, newZ); 
+              p.castShadow=p.receiveShadow=true; 
+              p.userData={type:'plateau', size:tile, height:h};
+              ground.add(p); solids.push(p);
+              
+              if(Math.random()<0.35){ 
+                const rsz=2+Math.random()*3.5; 
+                const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(rsz), rockMat); 
+                rock.position.set(x+(Math.random()-0.5)*tile*0.6, p.position.y+rsz*0.5, newZ+(Math.random()-0.5)*tile*0.6); 
+                rock.castShadow=rock.receiveShadow=true; 
+                rock.userData={type:'rock', radius:rsz}; 
+                ground.add(rock); solids.push(rock); 
+              }
+              
+              if(Math.random()<0.15){ 
+                const gemGeo = new THREE.OctahedronGeometry(1.5);
+                const gemMat = new THREE.MeshStandardMaterial({color:0x4d8cff, emissive:0x2a4d80, transparent:true, opacity:0.9, metalness:0.3, roughness:0.1});
+                const gemstone = new THREE.Mesh(gemGeo, gemMat);
+                gemstone.position.set(x+(Math.random()-0.5)*tile*0.7, p.position.y+1.5, newZ+(Math.random()-0.5)*tile*0.7);
+                gemstone.castShadow = gemstone.receiveShadow = true;
+                gemstone.userData = {type:'gemstone', stormlight:30, maxStormlight:30, active:true};
+                ground.add(gemstone);
+                solids.push(gemstone);
+              }
+            }
+          }
+          lastGeneratedZ = newZ;
+        }
+      } else {
+        stormSpeed = 0;
+      } 
+      stormWall.position.z = stormZ;
+      stormClouds.position.z = stormZ - 160;
+      backClouds.position.z = stormZ - 360;
+      
+      // Animate shelter glow - much more dramatic
+      const glowPulse = 0.3 + 0.7 * Math.sin(now * 1.5);
+      beacon.intensity = 25 + glowPulse * 15;
+      lightBeam.material.emissiveIntensity = 1.5 + glowPulse;
+      caveAura.material.emissiveIntensity = 0.8 + glowPulse * 0.5;
+      glowLights.forEach((light, i) => {
+        light.intensity = (i < 8 ? 8 : 15) + Math.sin(now * 2.5 + i) * 3;
+      });
+      
+      // Animate massive glow particles
+      const glowArr = glowParticles.geometry.attributes.position;
+      for(let i = 0; i < glowParticleCount; i++) {
+        let y = glowArr.getY(i);
+        y += 12 * dt;
+        if(y > shelter.position.y + 120) {
+          const angle = Math.random() * Math.PI * 2;
+          const radius = 10 + Math.random() * 40;
+          glowArr.setXYZ(i, 
+            shelter.position.x + Math.cos(angle) * radius,
+            shelter.position.y - 10,
+            shelter.position.z + Math.sin(angle) * radius
+          );
+        } else {
+          glowArr.setY(i, y);
+        }
+      }
+      glowArr.needsUpdate = true;
+      
+      // Rotate the aura for extra effect
+      caveAura.rotation.y += 0.5 * dt;
+
+      // Camera rotation
+      camera.rotation.set(pitch, yaw, 0, 'YXZ');
+
+      // Movement
+      const base=18*(stormlight>0?1:0.7)*(keys.shift?1.5:1.0);
+      const f=new THREE.Vector3(0,0,-1).applyQuaternion(camera.quaternion); f.y=0; f.normalize();
+      const r=new THREE.Vector3(1,0,0).applyQuaternion(camera.quaternion); r.y=0; r.normalize();
+      const dir=new THREE.Vector3(); if(keys.w) dir.add(f); if(keys.s) dir.sub(f); if(keys.a) dir.sub(r); if(keys.d) dir.add(r); if(dir.lengthSq()>0){ dir.normalize(); velocity.add(dir.multiplyScalar(base*dt*60)); }
+      velocity.multiplyScalar(floating?0.96:0.88);
+      if(!floating || stormlight<=0){ 
+        velocity.y -= 30*dt; 
+        if(floating && stormlight<=0){ floating=false; toast('Out of Stormlight!'); } 
+      } else { 
+        if(keys.space && stormlight > 0) {
+          // Hold space to fly higher - can go above storm!
+          velocity.y = Math.min(200, velocity.y + 35*dt);
+        } else {
+          // Basic floating
+          velocity.y = Math.min(15, velocity.y + 5*dt);
+        }
+      }
+
+      const next=camera.position.clone().addScaledVector(velocity, dt);
+      const gy=groundHeightAt(next.x,next.z), FEET=1.0; if(next.y <= gy+FEET){ next.y=gy+FEET; velocity.y=0; }
+      if(!collideRocks(next)) camera.position.copy(next); else { velocity.x*=0.2; velocity.z*=0.2; }
+      if(camera.position.y < -10){ camera.position.y=4; velocity.y=0; toast('Fell into a chasm!'); stormlight=Math.max(0, stormlight-10); }
+
+      // Rain advection & respawn around player
+      const arr=rain.geometry.attributes.position; for(let i=0;i<rainCount;i++){ let x=arr.getX(i), y=arr.getY(i), z=arr.getZ(i); x += 2*dt; y -= 22*dt; z += -5*dt; if(y<-5){ x=camera.position.x+(Math.random()-0.5)*180; y=120+Math.random()*60; z=camera.position.z-40+(Math.random()-0.5)*140; } arr.setXYZ(i,x,y,z); } arr.needsUpdate=true;
+
+      // Lightning timings
+      const stormDist = Math.abs(camera.position.z - stormZ); const intensity = Math.max(0, Math.min(1,(160-stormDist)/160)); boltTimer -= dt; if(boltTimer<=0){ if(Math.random()<0.6) lightning(); boltTimer = 0.9 - intensity*0.5; }
+      for(let i=bolts.children.length-1;i>=0;i--){ const b=bolts.children[i]; b.userData.life -= dt; b.material.opacity = Math.max(0, b.userData.life/0.18); if(b.userData.life<=0) bolts.remove(b); }
+      for(let i=tempLights.length-1;i>=0;i--){ const L=tempLights[i]; L.userData.life -= dt; L.intensity = Math.max(0, L.userData.life*40); if(L.userData.life<=0){ scene.remove(L); tempLights.splice(i,1); } }
+
+      // HUD & Stormlight - no passive regeneration (must draw from gemstones)
+      // Stormlight naturally leaks away slowly over time (canon)
+      if(stormlight > 0) {
+        stormlight = Math.max(0, stormlight - 0.5*dt);
+      }
+      stormlight = Math.max(0, Math.min(maxStormlight, stormlight - (floating?4*dt:0) - (keys.shift && (keys.w||keys.a||keys.s||keys.d)?1.5*dt:0)));
+      lightFill.style.width = (100*stormlight/maxStormlight)+'%';
+      stormFill.style.width = (100*Math.max(0, Math.min(1, (300-stormDist)/300)))+'%';
+      document.getElementById('spd').textContent = velocity.length().toFixed(1);
+      document.getElementById('wind').textContent = intensity<0.2?'breeze': intensity<0.5?'gusty': intensity<0.8?'gale':'STORM';
+      document.getElementById('gemCount').textContent = carriedGems.length;
+      if(gameTime <= 10) {
+        document.getElementById('storm').textContent = `waiting... ${(10-gameTime).toFixed(0)}s`;
+      } else {
+        document.getElementById('storm').textContent = stormDist>150?'distant': stormDist>80?'near':'imminent';
+      }
+
+      // Storm survival mechanics
+      const wasInStorm = inStorm;
+      inStorm = stormDist < 8;
+      
+      if(inStorm) {
+        if(!wasInStorm) {
+          toast('Caught in the highstorm! You can survive briefly...');
+          stormSurvivalTime = 10;
+        }
+        stormSurvivalTime -= dt;
+        document.getElementById('stormSurvival').style.display = 'block';
+        document.getElementById('survivalTime').textContent = Math.max(0, stormSurvivalTime).toFixed(1);
+        
+        if(stormSurvivalTime <= 0) {
+          end(false); return;
+        }
+      } else {
+        if(wasInStorm) {
+          toast('Escaped the storm!');
+        }
+        document.getElementById('stormSurvival').style.display = 'none';
+        // Slowly recover survival time when out of storm
+        stormSurvivalTime = Math.min(10, stormSurvivalTime + dt * 0.5);
+      }
+      
+      // Win condition
+      const toShelter = shelter.position.distanceTo(camera.position);
+      if(toShelter < 14){ end(true); return; }
+
+      renderer.render(scene, camera);
+    }
+
+    function drawFromNearestGemstone() {
+      const playerPos = camera.position;
+      let nearestGem = null;
+      let nearestDist = Infinity;
+      
+      for(const obj of solids) {
+        if(obj.userData?.type === 'gemstone' && obj.userData.active && obj.userData.stormlight > 0) {
+          const dist = playerPos.distanceTo(obj.position);
+          if(dist < 6 && dist < nearestDist) {
+            nearestGem = obj;
+            nearestDist = dist;
+          }
+        }
+      }
+      
+      if(nearestGem) {
+        const drawAmount = Math.min(15, nearestGem.userData.stormlight, maxStormlight - stormlight);
+        if(drawAmount > 0) {
+          stormlight += drawAmount;
+          nearestGem.userData.stormlight -= drawAmount;
+          
+          // Dim the gemstone as it loses stormlight
+          const ratio = nearestGem.userData.stormlight / nearestGem.userData.maxStormlight;
+          nearestGem.material.emissiveIntensity = ratio * 1.0;
+          nearestGem.material.opacity = 0.4 + ratio * 0.5;
+          
+          if(nearestGem.userData.stormlight <= 0) {
+            nearestGem.userData.active = false;
+            nearestGem.material.color.setHex(0x333333);
+            nearestGem.material.emissive.setHex(0x000000);
+            toast('Gemstone drained of stormlight');
+          } else {
+            toast(`Drew ${drawAmount} stormlight from gemstone`);
+          }
+        } else {
+          toast('Already at full stormlight capacity');
+        }
+      } else {
+        toast('No charged gemstones nearby');
+      }
+    }
+    
+    function pickupNearestGemstone() {
+      const playerPos = camera.position;
+      let nearestGem = null;
+      let nearestDist = Infinity;
+      
+      for(const obj of solids) {
+        if(obj.userData?.type === 'gemstone' && obj.userData.active) {
+          const dist = playerPos.distanceTo(obj.position);
+          if(dist < 6 && dist < nearestDist) {
+            nearestGem = obj;
+            nearestDist = dist;
+          }
+        }
+      }
+      
+      if(nearestGem) {
+        if(carriedGems.length < 5) {
+          carriedGems.push({
+            stormlight: nearestGem.userData.stormlight,
+            maxStormlight: nearestGem.userData.maxStormlight
+          });
+          ground.remove(nearestGem);
+          const index = solids.indexOf(nearestGem);
+          if(index > -1) solids.splice(index, 1);
+          toast(`Picked up gemstone (${nearestGem.userData.stormlight}/${nearestGem.userData.maxStormlight} stormlight)`);
+        } else {
+          toast('Gemstone pouch is full (max 5)');
+        }
+      } else {
+        toast('No gemstones nearby to pick up');
+      }
+    }
+    
+    function infuseCarriedGem() {
+      if(carriedGems.length === 0) {
+        toast('No gemstones in inventory to infuse');
+        return;
+      }
+      
+      if(stormlight < 5) {
+        toast('Need at least 5 stormlight to infuse a gem');
+        return;
+      }
+      
+      // Find first gem that isn't full
+      const gem = carriedGems.find(g => g.stormlight < g.maxStormlight);
+      if(!gem) {
+        toast('All carried gemstones are already full');
+        return;
+      }
+      
+      const infuseAmount = Math.min(10, stormlight, gem.maxStormlight - gem.stormlight);
+      gem.stormlight += infuseAmount;
+      stormlight -= infuseAmount;
+      toast(`Infused gem with ${infuseAmount} stormlight`);
+    }
+    
+    function drawFromCarriedGem() {
+      if(carriedGems.length === 0) {
+        toast('No gemstones in inventory');
+        return;
+      }
+      
+      // Find first gem with stormlight
+      const gem = carriedGems.find(g => g.stormlight > 0);
+      if(!gem) {
+        toast('All carried gemstones are drained');
+        return;
+      }
+      
+      const drawAmount = Math.min(15, gem.stormlight, maxStormlight - stormlight);
+      if(drawAmount > 0) {
+        gem.stormlight -= drawAmount;
+        stormlight += drawAmount;
+        toast(`Drew ${drawAmount} stormlight from carried gem`);
+      } else {
+        toast('Already at full stormlight capacity');
+      }
+    }
+    
+    function end(win){ 
+      hud.hidden=true; status.hidden=true; crosshair.hidden=true; 
+      // Release mouse pointer lock
+      if (document.exitPointerLock) {
+        document.exitPointerLock();
+      }
+      const panel=document.createElement('div'); panel.style.cssText='position:fixed;inset:0;display:grid;place-items:center;background:rgba(0,0,0,.9);color:#d7e9ff;font:16px system-ui'; panel.innerHTML=`<div style="text-align:center"><h2 style="margin:0 0 10px">${win?'🏔️ Sheltered!':'🌪️ Swept Away'}</h2><p style="opacity:.85">${win?'You reach the rock‑shelter as the storm slams behind you.':'The stormwall overtook you. Next time: lash sooner and sprint the plateaus.'}</p><button style="padding:10px 14px;border:0;border-radius:10px;background:#1f6feb;color:#fff;font-weight:700;cursor:pointer" onclick="location.reload()">Run Again</button></div>`; document.body.appendChild(panel); 
+    }
+
+    // Start the show
+    animate(); // loop runs immediately so the storm is visible pre‑lock
+  })();
+  </script>
+</body>
+</html>

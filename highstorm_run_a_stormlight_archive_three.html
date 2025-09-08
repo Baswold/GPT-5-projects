@@ -1,0 +1,512 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Highstorm Run — Stormlight Mini‑Game (Resilient Loader + Fallback)</title>
+  <style>
+    html, body { height: 100%; margin: 0; background:#0b0f1a; overflow: hidden; }
+    #overlay { position: fixed; inset: 0; display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 10px; background: radial-gradient(100% 100% at 50% 0%, rgba(0,0,0,0.85), rgba(0,0,0,0.95)); color: #d7e9ff; font-family: system-ui, -apple-system, Segoe UI, Roboto, Ubuntu, Cantarell, Noto Sans, sans-serif; }
+    #overlay button { padding: 12px 18px; border: 0; border-radius: 12px; background: #1f6feb; color: white; font-weight: 700; cursor: pointer; }
+    #hud { position: fixed; left: 16px; top: 16px; color: #d7e9ff; font: 12px/1.2 system-ui, sans-serif; display:flex; flex-direction:column; gap:8px; pointer-events:none; }
+    .bar { width: 260px; height: 10px; background: rgba(255,255,255,0.08); border-radius: 999px; overflow: hidden; box-shadow: 0 0 0 1px rgba(255,255,255,0.06) inset; }
+    .bar > div { height: 100%; background: linear-gradient(90deg, #9bd5ff, #74b2ff, #a9d6ff); width: 50%; }
+    #tips { opacity: 0.85; }
+    #crosshair { position: fixed; left:50%; top:50%; width:8px; height:8px; margin-left:-4px; margin-top:-4px; border:2px solid rgba(255,255,255,0.6); border-radius:50%; box-shadow: 0 0 8px rgba(173,216,255,0.6); opacity:.6 }
+    #status { position: fixed; right: 16px; top: 16px; color:#bcd7ff; text-align:right; font: 12px/1.2 system-ui, sans-serif; }
+    #toast { position: fixed; bottom: 20px; left:50%; transform: translateX(-50%); color:#e8f3ff; background: rgba(16,25,40,0.8); padding:10px 14px; border-radius:10px; font: 12px/1.2 system-ui, sans-serif; box-shadow: 0 8px 30px rgba(0,0,0,.35); opacity:.95 }
+    #error { position: fixed; inset: 0; display:none; place-items:center; background: rgba(0,0,0,.9); color:#ffd1d1; font: 14px/1.4 system-ui, sans-serif; padding: 24px; text-align: center; }
+    #fallbackBadge { position: fixed; top: 8px; left: 50%; transform: translateX(-50%); background: rgba(255, 180, 0, .15); color:#ffe7a0; padding:6px 10px; border-radius:10px; font:12px system-ui; display:none }
+  </style>
+</head>
+<body>
+  <div id="overlay">
+    <h1 style="margin:0;font-size:28px">Highstorm Run</h1>
+    <div style="max-width:700px;text-align:center;opacity:.9">
+      You are a Windrunner‑in‑training on the Shattered Plains. A <em>highstorm</em> is bearing down from the east. Reach the rock‑shelter ahead before the stormwall hits.<br>
+      <strong>Controls</strong>: <kbd>WASD</kbd> move • <kbd>Mouse</kbd> look • <kbd>Space</kbd> Basic Lashing (toggle float) • <kbd>Shift</kbd> Storm‑sprint • <kbd>E</kbd> inhale Stormlight • <kbd>R</kbd> burst push • <kbd>L</kbd> lightning attract (risky!)
+    </div>
+    <button id="start">Bind the Winds</button>
+  </div>
+  <div id="hud" hidden>
+    <div>Stormlight</div>
+    <div class="bar"><div id="stormlightFill"></div></div>
+    <div>Stormwall Distance</div>
+    <div class="bar"><div id="stormDistFill" style="background:linear-gradient(90deg,#f7a,#fc8,#fd6)"></div></div>
+    <div id="tips">Tip: inhale (<b>E</b>) near windspren to recharge faster. Avoid chasms unless you Lashing‑float.</div>
+  </div>
+  <div id="status" hidden>
+    <div>Wind: <span id="windLabel">calm</span></div>
+    <div>Speed: <span id="spd">0</span> m/s</div>
+    <div>Storm: <span id="storm">—</span></div>
+  </div>
+  <div id="crosshair" hidden></div>
+  <div id="toast" hidden></div>
+  <div id="error"></div>
+  <div id="fallbackBadge">Fallback mode (Canvas)</div>
+
+  <script>
+  (function(){
+    // ========== Utilities ========== 
+    function showError(msg){
+      const el = document.getElementById('error');
+      el.style.display = 'grid';
+      el.innerHTML = '<div><h2 style="margin:0 0 8px">Build Error</h2><p style="opacity:.85">'+msg+'</p><p>Tip: run via a local server. In terminal:<br><code>python3 -m http.server 5173</code></p></div>';
+    }
+    function toast(msg){
+      const t = document.getElementById('toast');
+      t.textContent = msg; t.hidden = false; clearTimeout(toast._t); toast._t = setTimeout(()=> t.hidden = true, 2400);
+    }
+    function loadScript(url){
+      return new Promise((resolve,reject)=>{
+        const s = document.createElement('script');
+        s.src = url; s.async = true; s.crossOrigin = 'anonymous';
+        s.onload = ()=> resolve(url);
+        s.onerror = ()=> reject(new Error('Failed to load '+url));
+        document.head.appendChild(s);
+      });
+    }
+    async function tryMany(urls){
+      let lastErr; for (const u of urls){ try { await loadScript(u); return u; } catch(e){ lastErr = e; } }
+      throw lastErr || new Error('All script candidates failed');
+    }
+
+    // ========== Bootstrap: attempt robust CDN loads ==========
+    const THREE_BUILD = [
+      'https://cdnjs.cloudflare.com/ajax/libs/three.js/160/three.min.js',
+      'https://unpkg.com/three@0.160.0/build/three.min.js',
+      'https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js'
+    ];
+    const PLC_BUILD = [
+      'https://cdnjs.cloudflare.com/ajax/libs/three.js/160/controls/PointerLockControls.js',
+      'https://unpkg.com/three@0.160.0/examples/js/controls/PointerLockControls.js',
+      'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/controls/PointerLockControls.js'
+    ];
+    const NOISE_BUILD = [
+      'https://cdnjs.cloudflare.com/ajax/libs/three.js/160/examples/jsm/math/SimplexNoise.js',
+      'https://unpkg.com/three@0.160.0/examples/js/math/SimplexNoise.js',
+      'https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/math/SimplexNoise.js'
+    ];
+
+    const startBtn = document.getElementById('start');
+    startBtn.addEventListener('click', ()=>{
+      console.log('Button clicked! Starting game...');
+      startBtn.disabled = true; startBtn.textContent = 'Loading Game...';
+      
+      // Add visible debugging
+      document.body.style.backgroundColor = '#ff0000'; // Red flash to show click worked
+      setTimeout(() => document.body.style.backgroundColor = '', 100);
+      
+      console.log('Starting enhanced 2D game...');
+      toast('Starting Windrunner game - WASD to move, Space to lash!');
+      
+      // Add delay to see what's happening
+      setTimeout(() => {
+        console.log('About to start canvas fallback...');
+        startCanvasFallback(); 
+      }, 500);
+    }, { once: true });
+
+    // ========== Enhanced 2D First-Person View ==========
+    function startCanvasFallback(){
+      console.log('startCanvasFallback called');
+      
+      try {
+        document.getElementById('fallbackBadge').style.display = 'block';
+        const overlay = document.getElementById('overlay');
+        console.log('Overlay element:', overlay);
+        
+        if (overlay) {
+          overlay.parentNode.removeChild(overlay);
+          console.log('Overlay removed');
+        }
+        
+        const hud = document.getElementById('hud'); 
+        const status = document.getElementById('status');
+        const crosshair = document.getElementById('crosshair');
+        
+        if (hud) hud.hidden = false;
+        if (status) status.hidden = false;
+        if (crosshair) crosshair.hidden = false;
+        console.log('HUD elements shown');
+
+        const cnv = document.createElement('canvas');
+        cnv.width = innerWidth; cnv.height = innerHeight; 
+        cnv.style.position = 'fixed';
+        cnv.style.top = '0';
+        cnv.style.left = '0';
+        cnv.style.zIndex = '1';
+        document.body.appendChild(cnv);
+        console.log('Canvas created and added:', cnv.width, 'x', cnv.height);
+        
+        const ctx = cnv.getContext('2d');
+        console.log('Canvas context created');
+        
+      } catch (error) {
+        console.error('Error in startCanvasFallback:', error);
+        alert('Game failed to start: ' + error.message);
+        return;
+      }
+      
+      // First-person camera state
+      let stormlight = 70, maxStormlight = 100;
+      let playerX = 0, playerZ = 200; // World position
+      let cameraAngle = 0; // Horizontal look angle  
+      let floating = false;
+      let stormZ = -100, stormSpeed = 30; // Storm position
+      
+      // World objects
+      const plateaus = Array.from({length:15}, (_,i)=>({ 
+        x: (Math.random()-0.5)*300, 
+        z: Math.random()*200 + 100, 
+        w: 30+Math.random()*15, 
+        h: 15+Math.random()*10
+      }));
+      const shelterX = 0, shelterZ = 280;
+      let last = performance.now()/1000;
+      
+      console.log('Game state initialized, starting input handlers...');
+
+      // Fallback tests
+      console.group('%cFallback Canvas Tests','color:#ffe7a0');
+      console.assert(typeof ctx.fillRect === 'function', 'Canvas 2D context available');
+      console.assert(cnv.width>0 && cnv.height>0, 'Canvas dimensions set');
+      console.groupEnd();
+
+      window.addEventListener('resize', ()=>{ cnv.width = innerWidth; cnv.height = innerHeight; });
+      
+      // First-person controls
+      const keys = { w:false, a:false, s:false, d:false, shift:false };
+      document.addEventListener('keydown', (e)=>{
+        if (e.code==='KeyW') keys.w = true;
+        if (e.code==='KeyS') keys.s = true; 
+        if (e.code==='KeyA') keys.a = true;
+        if (e.code==='KeyD') keys.d = true;
+        if (e.code==='ShiftLeft') keys.shift = true;
+        if (e.code==='Space'){ floating = !floating; toast(floating?'Basic Lashing: float!':'Gravity restored.'); }
+        if (e.code==='KeyE'){ stormlight = Math.min(maxStormlight, stormlight + 15); toast('Stormlight inhaled!'); }
+        if (e.code==='KeyR' && stormlight>5){ 
+          // Forward burst
+          const cos = Math.cos(cameraAngle), sin = Math.sin(cameraAngle);
+          playerX += cos * 25; playerZ += sin * 25; stormlight -= 5; toast('Stormlight burst!'); 
+        }
+      });
+      document.addEventListener('keyup', (e)=>{ 
+        if (e.code==='KeyW') keys.w = false;
+        if (e.code==='KeyS') keys.s = false; 
+        if (e.code==='KeyA') keys.a = false;
+        if (e.code==='KeyD') keys.d = false;
+        if (e.code==='ShiftLeft') keys.shift = false;
+      });
+      
+      // Mouse look - start simple without pointer lock for now
+      let mouseX = 0, mouseY = 0;
+      cnv.addEventListener('mousemove', (e) => {
+        mouseX = (e.clientX / cnv.width - 0.5) * 2; // -1 to 1
+        cameraAngle = mouseX * Math.PI * 0.5; // Reduced rotation range
+      });
+      
+      console.log('Input handlers set up, about to start game loop...');
+
+      // First-person 3D-like rendering
+      function drawFirstPersonView() {
+        const horizon = cnv.height * 0.5;
+        const viewDist = 150;
+        
+        // Draw ground
+        ctx.fillStyle = '#2a2d35';
+        ctx.fillRect(0, horizon, cnv.width, cnv.height - horizon);
+        
+        // Draw plateaus in 3D perspective
+        plateaus.forEach(plateau => {
+          const dx = plateau.x - playerX, dz = plateau.z - playerZ;
+          const dist = Math.sqrt(dx*dx + dz*dz);
+          if (dist > viewDist) return;
+          
+          // Transform to screen space
+          const relAngle = Math.atan2(dx, dz) - cameraAngle;
+          const screenX = cnv.width/2 + Math.sin(relAngle) * (cnv.width/4);
+          const scale = Math.max(0.1, (viewDist - dist) / viewDist);
+          const plateauHeight = plateau.h * scale;
+          const plateauWidth = plateau.w * scale;
+          
+          // Draw plateau
+          ctx.fillStyle = `hsl(200, 20%, ${20 + scale*15}%)`;
+          ctx.fillRect(
+            screenX - plateauWidth/2, 
+            horizon - plateauHeight, 
+            plateauWidth, 
+            plateauHeight
+          );
+        });
+        
+        // Draw shelter
+        const shelterDx = shelterX - playerX, shelterDz = shelterZ - playerZ;
+        const shelterDist = Math.sqrt(shelterDx*shelterDx + shelterDz*shelterDz);
+        if (shelterDist < viewDist) {
+          const shelterAngle = Math.atan2(shelterDx, shelterDz) - cameraAngle;
+          const shelterScreenX = cnv.width/2 + Math.sin(shelterAngle) * (cnv.width/4);
+          const shelterScale = Math.max(0.1, (viewDist - shelterDist) / viewDist);
+          
+          ctx.fillStyle = '#627a9f';
+          const shelterHeight = 60 * shelterScale;
+          const shelterWidth = 30 * shelterScale;
+          ctx.fillRect(
+            shelterScreenX - shelterWidth/2, 
+            horizon - shelterHeight, 
+            shelterWidth, 
+            shelterHeight
+          );
+        }
+        
+        // Draw approaching storm wall
+        const stormDx = 0, stormDz = stormZ - playerZ;
+        const stormDist = Math.abs(stormDz);
+        if (stormDist < viewDist) {
+          const stormScale = Math.max(0.3, (viewDist - stormDist) / viewDist);
+          const stormHeight = cnv.height * stormScale;
+          
+          ctx.fillStyle = '#274a72';
+          ctx.fillRect(0, horizon - stormHeight, cnv.width, stormHeight);
+          
+          // Add storm effects
+          if (stormScale > 0.5) {
+            ctx.fillStyle = 'rgba(39, 74, 114, 0.3)';
+            for (let i = 0; i < 20; i++) {
+              const x = Math.random() * cnv.width;
+              const y = Math.random() * cnv.height;
+              ctx.fillRect(x, y, 2, 10 + Math.random() * 20);
+            }
+          }
+        }
+        
+        // Add stormlight glow if floating
+        if (floating) {
+          ctx.fillStyle = 'rgba(169, 214, 255, 0.1)';
+          ctx.fillRect(0, 0, cnv.width, cnv.height);
+        }
+      }
+
+      function loop(){
+        console.log('Loop function called - frame starting');
+        const now = performance.now()/1000; const dt = Math.min(0.033, now-last); last = now;
+        
+        // Update player movement (first-person style)
+        const speed = (keys.shift ? 40 : 20) * (stormlight > 0 && keys.shift ? 1.5 : 1);
+        const cos = Math.cos(cameraAngle), sin = Math.sin(cameraAngle);
+        
+        if (keys.w) { playerX += cos * speed * dt; playerZ += sin * speed * dt; }
+        if (keys.s) { playerX -= cos * speed * dt; playerZ -= sin * speed * dt; }
+        if (keys.a) { playerX -= sin * speed * dt; playerZ += cos * speed * dt; }
+        if (keys.d) { playerX += sin * speed * dt; playerZ -= cos * speed * dt; }
+        
+        // Update storm
+        stormZ += stormSpeed * dt;
+        
+        // Stormlight drain
+        if (floating) stormlight -= 8*dt; 
+        if (keys.shift) stormlight -= 4*dt;
+        stormlight = Math.max(0, Math.min(maxStormlight, stormlight));
+        
+        // Clear screen and draw sky
+        const gradient = ctx.createLinearGradient(0, 0, 0, cnv.height);
+        gradient.addColorStop(0, '#1a2332');
+        gradient.addColorStop(1, '#0b0f1a');
+        ctx.fillStyle = gradient;
+        ctx.fillRect(0, 0, cnv.width, cnv.height);
+        
+        // Draw first-person 3D-like view
+        drawFirstPersonView();
+        
+        // Win/Lose conditions
+        const distToStorm = Math.abs(playerZ - stormZ); 
+        const distToShelter = Math.sqrt((playerX-shelterX)**2 + (playerZ-shelterZ)**2);
+        if (distToStorm < 8){ return end(false); }
+        if (distToShelter < 15){ return end(true); }
+        // HUD update
+        const stormlightFill = document.getElementById('stormlightFill');
+        const stormDistFill = document.getElementById('stormDistFill');
+        const spdEl = document.getElementById('spd');
+        const windLabel = document.getElementById('windLabel');
+        const stormEl = document.getElementById('storm');
+        
+        if (stormlightFill) stormlightFill.style.width = (100*stormlight/maxStormlight)+'%';
+        if (spdEl) spdEl.textContent = (Math.abs(vx*speed)).toFixed(0);
+        if (windLabel) windLabel.textContent = 'breeze';
+        if (stormEl) stormEl.textContent = (distToStorm>200? 'distant':'near');
+        if (stormDistFill) stormDistFill.style.width = (100*Math.max(0, Math.min(1, (400-distToStorm)/400)))+'%';
+        requestAnimationFrame(loop);
+      }
+      function end(win){
+        toast(win? 'Sheltered!':'Swept by the Stormwall');
+        setTimeout(()=> location.reload(), 1500);
+      }
+      
+      console.log('About to start game loop...');
+      loop();
+      console.log('Game loop started!');
+    }
+
+    // ========== 3D Three.js Version (runs only if THREE loaded) ==========
+    function startThreeGame(){
+      // --- Self-tests (keep originals, add more) ---
+      try {
+        console.group('%cHighstorm Run — self‑tests','color:#9bd5ff');
+        console.assert(window.THREE, 'THREE global must exist');
+        console.assert(THREE.WebGLRenderer, 'THREE.WebGLRenderer available');
+        console.assert(THREE.PointerLockControls, 'THREE.PointerLockControls available (examples/js)');
+        console.assert(THREE.SimplexNoise, 'THREE.SimplexNoise available (examples/js)');
+        console.assert(typeof THREE.PointerLockControls === 'function', 'PointerLockControls constructor available');
+        console.groupEnd();
+      } catch (e) { console.error(e); showError('three.js or its example scripts failed to load.'); return; }
+
+      // DOM refs
+      const $ = sel => document.querySelector(sel);
+      const overlay = $('#overlay'); const hud = $('#hud'); const status = $('#status'); const crosshair = $('#crosshair');
+      const stormlightFill = $('#stormlightFill'); const stormDistFill = $('#stormDistFill');
+
+      // Scene
+      const scene = new THREE.Scene(); scene.fog = new THREE.FogExp2(0x0b0f1a, 0.0065);
+      const camera = new THREE.PerspectiveCamera(70, innerWidth/innerHeight, 0.1, 2000); camera.position.set(0,3,40);
+      const renderer = new THREE.WebGLRenderer({ antialias:true }); renderer.setSize(innerWidth, innerHeight); renderer.setPixelRatio(Math.min(2, devicePixelRatio)); renderer.shadowMap.enabled = true; renderer.setClearColor(0x0b0f1a, 1); document.body.appendChild(renderer.domElement);
+
+      const hemi = new THREE.HemisphereLight(0x8fb9ff, 0x203040, 0.3); scene.add(hemi);
+      const sun = new THREE.DirectionalLight(0x9fc4ff, 1.0); sun.position.set(-1,1.2,0).multiplyScalar(80); sun.castShadow = true; sun.shadow.mapSize.set(2048,2048); scene.add(sun);
+
+      const ground = new THREE.Group(); scene.add(ground);
+      const plateauMat = new THREE.MeshStandardMaterial({ color: 0x3b3f45, roughness: 0.95, metalness: 0.0 });
+      const chasmMat = new THREE.MeshStandardMaterial({ color: 0x0a0e16, roughness: 1.0, metalness: 0.0, emissive: 0x000000 });
+      function makePlateau(x, z, size=30) { const h = 2 + Math.random()*1.5; const geo = new THREE.BoxGeometry(size, h, size); const mesh = new THREE.Mesh(geo, plateauMat); mesh.position.set(x, h/2 - 2, z); mesh.castShadow = true; mesh.receiveShadow = true; return mesh; }
+      function makeChasm(x, z, size=18, depth=60){ const geo = new THREE.BoxGeometry(size, depth, size); const mesh = new THREE.Mesh(geo, chasmMat); mesh.position.set(x, -depth/2 - 10, z); mesh.receiveShadow = true; return mesh; }
+      const rows=8, cols=14, gap=8, tile=30; const objects=[];
+      for (let c=0;c<cols;c++) for (let r=0;r<rows;r++){
+        const x=(r-rows/2)*(tile+gap); const z=-c*(tile+gap); const isChasm=Math.random()<0.22 && c>0 && c<cols-2;
+        if (isChasm) ground.add(makeChasm(x,z,tile*0.9)); else { const p=makePlateau(x,z,tile); ground.add(p); objects.push(p);
+          if (Math.random()<0.35){ const rock=new THREE.Mesh(new THREE.DodecahedronGeometry(2+Math.random()*3), new THREE.MeshStandardMaterial({color:0x424854, roughness:1})); rock.position.set(x+(Math.random()-0.5)*tile*0.6, p.position.y+2, z+(Math.random()-0.5)*tile*0.6); rock.castShadow=true; rock.receiveShadow=true; ground.add(rock); objects.push(rock); }
+        }
+      }
+      const shelter = new THREE.Mesh(new THREE.CapsuleGeometry(4, 16, 8, 16), new THREE.MeshStandardMaterial({color:0x627a9f, roughness:.6, metalness:.1, emissive:0x0, emissiveIntensity:.1}));
+      shelter.position.set(0, 7, -(cols+2)*(tile+gap)); shelter.castShadow = true; shelter.receiveShadow = true; scene.add(shelter);
+
+      // Controls
+      const controls = new THREE.PointerLockControls(camera, renderer.domElement);
+      const player = controls.getObject(); scene.add(player);
+      const keys = { w:false, a:false, s:false, d:false, shift:false };
+      const SPEED = 14; let velocity = new THREE.Vector3(); let floating = false; let stormlight = 70, maxStormlight = 100;
+      let wind = new THREE.Vector3(1,0,0).normalize(); let windStrength = 0.0;
+
+      const stormGroup = new THREE.Group(); scene.add(stormGroup);
+      const stormWall = new THREE.Mesh(new THREE.PlaneGeometry(300,120,80,20), new THREE.MeshStandardMaterial({ color:0x274a72, transparent:true, opacity:.85, roughness:1, metalness:0, side:THREE.DoubleSide }));
+      stormWall.rotation.y = Math.PI; stormWall.position.set(0,30,80); stormWall.receiveShadow = true; stormGroup.add(stormWall);
+      const simplex = new THREE.SimplexNoise(); let stormZ=60, stormSpeed=2.2;
+
+      const rainCount = 5000; const rainGeo = new THREE.BufferGeometry(); const rainPos = new Float32Array(rainCount*3);
+      for (let i=0;i<rainCount;i++){ rainPos[i*3]= (Math.random()-0.5)*200; rainPos[i*3+1]=Math.random()*80+10; rainPos[i*3+2]=(Math.random()-0.5)*200-40; }
+      rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos,3));
+      const rain = new THREE.Points(rainGeo, new THREE.PointsMaterial({ color:0xaed7ff, size:0.06, transparent:true, opacity:0.7 })); scene.add(rain);
+
+      const sprenGroup = new THREE.Group(); scene.add(sprenGroup);
+      const sprenMat = new THREE.SpriteMaterial({ color:0xbfe6ff, transparent:true, opacity:0.9 });
+      for (let i=0;i<36;i++){ const s=new THREE.Sprite(sprenMat.clone()); s.scale.setScalar(0.9+Math.random()*0.8); s.position.set((Math.random()-0.5)*12, 1+Math.random()*6, -10-Math.random()*60); sprenGroup.add(s); }
+
+      const lightning = new THREE.Group(); scene.add(lightning); let lightningCooldown = 0; const tempLights = [];
+      function spawnLightning(){
+        const segs=16, pts=[]; let y=100; const x=(Math.random()-0.5)*160; const z=stormZ-20+Math.random()*40;
+        for(let i=0;i<segs;i++){ pts.push(x+(Math.random()-0.5)*2, y, z+(Math.random()-0.5)*2); y -= 100/segs; }
+        const bolt = new THREE.Line(new THREE.BufferGeometry().setAttribute('position', new THREE.Float32BufferAttribute(pts,3)), new THREE.LineBasicMaterial({ color:0xa7d9ff, transparent:true, opacity:1 }));
+        bolt.userData.life = 0.18; lightning.add(bolt);
+        const flash = new THREE.PointLight(0x9fd4ff, 5, 200, 2); flash.position.set(x,50,z); flash.userData.life=0.12; tempLights.push(flash); scene.add(flash);
+        renderer.setClearColor(0x0c1220 + (Math.random()*0x111111|0));
+      }
+
+      // Input & lock - start game immediately and request pointer lock
+      controls.addEventListener('lock', ()=>{ 
+        overlay.remove(); 
+        hud.hidden=false; 
+        status.hidden=false; 
+        crosshair.hidden=false;
+        tick(); // Start the game loop
+      });
+      // Request pointer lock immediately when 3D game starts
+      setTimeout(()=> controls.lock(), 100);
+      controls.addEventListener('unlock', ()=>{ const b=document.createElement('div'); b.style.position='fixed'; b.style.inset='0'; b.style.display='grid'; b.style.placeItems='center'; b.style.background='rgba(0,0,0,.6)'; b.style.color='#d7e9ff'; b.style.font='14px system-ui'; b.innerHTML='<div><p>Pointer lock released.</p><button id="rebind" style="padding:10px 14px;border:0;border-radius:10px;background:#1f6feb;color:#fff;font-weight:700;cursor:pointer">Bind the Winds</button></div>'; document.body.appendChild(b); b.querySelector('#rebind').addEventListener('click',()=>{ controls.lock(); b.remove(); }); });
+      document.addEventListener('keydown', e=>{ if (e.code==='KeyW') keys.w=true; if (e.code==='KeyA') keys.a=true; if (e.code==='KeyS') keys.s=true; if (e.code==='KeyD') keys.d=true; if (e.code==='ShiftLeft') keys.shift=true; if (e.code==='Space'){ floating=!floating; toast(floating?'Basic Lashing: float!':'Gravity restored.'); } if (e.code==='KeyE'){ const near = sprenGroup.children.filter(s=> s.position.distanceTo(camera.position) < 8).length; stormlight = Math.min(maxStormlight, stormlight + 10 + near*2); } if (e.code==='KeyR' && stormlight>5){ const f=new THREE.Vector3(); camera.getWorldDirection(f); player.position.add(f.multiplyScalar(10)); stormlight -= 5; toast('Stormlight burst!'); } if (e.code==='KeyL'){ toast('Lightning dances nearby…'); lightningCooldown=0; spawnLightning(); } });
+      document.addEventListener('keyup', e=>{ if (e.code==='KeyW') keys.w=false; if (e.code==='KeyA') keys.a=false; if (e.code==='KeyS') keys.s=false; if (e.code==='KeyD') keys.d=false; if (e.code==='ShiftLeft') keys.shift=false; });
+      addEventListener('resize', ()=>{ camera.aspect = innerWidth/innerHeight; camera.updateProjectionMatrix(); renderer.setSize(innerWidth, innerHeight); });
+
+      function collide(nextPos){
+        for (const o of objects){ 
+          const dx=Math.abs(nextPos.x-o.position.x), dz=Math.abs(nextPos.z-o.position.z); 
+          const p=o.geometry&&o.geometry.parameters||{}; 
+          const px=p.width||p.radius||4, pz=p.depth||p.radius||4; 
+          const sx=(px/2)+2.0, sz=(pz/2)+2.0; 
+          if (dx<sx && dz<sz && nextPos.y < o.position.y + 10) return true; 
+        } 
+        return false;
+      }
+
+      let last = performance.now()/1000;
+      function tick(){
+        try{
+          const now = performance.now()/1000; const dt = Math.min(0.033, now-last); last = now;
+          // Throttle storm wall animation to every 3rd frame for performance
+          if (Math.floor(now*60) % 3 === 0) {
+            const pos = stormWall.geometry.attributes.position;
+            for (let i=0;i<pos.count;i++){ const x=pos.getX(i), y=pos.getY(i); const n=simplex.noise3d(x*0.02, y*0.05, now*0.5); pos.setZ(i, Math.sin((x+now*8)*0.02)*2 + n*4); } 
+            pos.needsUpdate = true;
+          }
+          stormZ -= stormSpeed * dt; stormWall.position.z = stormZ; stormSpeed = Math.min(12, stormSpeed + dt*0.08); windStrength = Math.min(1, windStrength + dt*0.05);
+          lightningCooldown -= dt; if (lightningCooldown<=0){ if (Math.random()<0.6) spawnLightning(); lightningCooldown = 0.8 + Math.random()*1.2; }
+          for (let i=lightning.children.length-1;i>=0;i--){ const b=lightning.children[i]; b.userData.life -= dt; b.material.opacity = Math.max(0, b.userData.life/0.18); if (b.userData.life<=0) lightning.remove(b); }
+          for (let i=tempLights.length-1;i>=0;i--){ const L=tempLights[i]; L.userData.life -= dt; L.intensity=Math.max(0, L.userData.life*40); if (L.userData.life<=0){ scene.remove(L); tempLights.splice(i,1);} }
+          // Optimize rain updates - only update every other frame
+          if (Math.floor(now*60) % 2 === 0) {
+            const rp = rain.geometry.attributes.position.array;
+            for (let i=0;i<rainCount;i++){ rp[i*3] += (wind.x*8 + (Math.random()-0.5)*0.3) * dt * (2+windStrength*3); rp[i*3+1] -= (22 + windStrength*18) * dt; rp[i*3+2] += (wind.z*8 + (Math.random()-0.5)*0.3) * dt * (2+windStrength*3); if (rp[i*3+1] < -2){ rp[i*3+1]=80; rp[i*3]=player.position.x + (Math.random()-0.5)*180; rp[i*3+2]=player.position.z - 30 + (Math.random()-0.5)*140; } } 
+            rain.geometry.attributes.position.needsUpdate = true;
+          }
+          sprenGroup.children.forEach((s, idx)=>{ const t=now+idx*0.3; s.position.x += wind.x*dt*6; s.position.z += wind.z*dt*6; const rad=5+Math.sin(t*1.8)*2; s.position.x += Math.cos(t*2.2)*dt*rad; s.position.y = 2 + Math.sin(t*3 + idx)*1.2 + 2*windStrength; });
+          const dir = new THREE.Vector3(); const f = new THREE.Vector3(); camera.getWorldDirection(f); f.y=0; f.normalize(); const right = new THREE.Vector3().crossVectors(f, new THREE.Vector3(0,1,0)).negate(); if (keys.w) dir.add(f); if (keys.s) dir.sub(f); if (keys.a) dir.sub(right); if (keys.d) dir.add(right); dir.normalize();
+          const accel = (SPEED * (keys.shift?1.9:1.0)) * dt; velocity.addScaledVector(dir, accel); const drag = 1 - (floating?0.06:0.2); velocity.multiplyScalar(drag); if (!floating) velocity.y -= 20*dt; else velocity.y += (windStrength*6 - 2) * dt; velocity.addScaledVector(wind, windStrength*4*dt);
+          if (floating) stormlight -= 6*dt; if (keys.shift) stormlight -= 2*dt; stormlight = Math.max(0, Math.min(maxStormlight, stormlight));
+          const next = player.position.clone().addScaledVector(velocity, dt); if (!collide(next)) player.position.copy(next); else { velocity.multiplyScalar(0.1); player.position.addScaledVector(velocity, dt*0.5); }
+          if (player.position.y < -5){ player.position.y = 2; toast('You fell into a chasm!'); }
+          const distToStorm = Math.max(0, (player.position.z - stormZ)); const distToGoal = shelter.position.distanceTo(player.position);
+          if (distToStorm < 4){ return gameOver(false); } if (distToGoal < 12){ return gameOver(true); }
+          const stormlightFill = document.getElementById('stormlightFill');
+          const stormDistFill = document.getElementById('stormDistFill');
+          const spdEl = document.getElementById('spd');
+          const windLabel = document.getElementById('windLabel');
+          const stormEl = document.getElementById('storm');
+          
+          if (stormlightFill) stormlightFill.style.width = (100 * stormlight / maxStormlight) + '%';
+          const stormSpan = 1 - Math.min(1, (60 - distToStorm)/60);
+          if (stormDistFill) stormDistFill.style.width = (100*stormSpan)+'%';
+          if (spdEl) spdEl.textContent = velocity.length().toFixed(1);
+          if (windLabel) windLabel.textContent = windStrength<0.2? 'breeze' : windStrength<0.6? 'gusty' : 'howling';
+          if (stormEl) stormEl.textContent = (distToStorm>80? 'distant' : distToStorm>40? 'near' : 'imminent');
+          renderer.render(scene, camera);
+        } catch(err){ console.error(err); showError('Runtime error: '+(err && err.message ? err.message : err)); }
+        requestAnimationFrame(tick);
+      }
+      function gameOver(win){
+        hud.hidden = true; status.hidden = true; crosshair.hidden = true;
+        const panel = document.createElement('div'); panel.style.position='fixed'; panel.style.inset='0'; panel.style.display='grid'; panel.style.placeItems='center'; panel.style.background='rgba(0,0,0,.85)'; panel.style.color='#d7e9ff'; panel.style.font='16px system-ui'; panel.innerHTML = `<div style="text-align:center"><h2 style="margin:0 0 8px">${win? 'Sheltered!':'Swept by the Stormwall'}</h2><p style="opacity:.85">${win? 'You reached the rock‑shelter as the highstorm slammed the plains behind you.' : 'The stormwall overtook you. Next time, lash sooner and use windspren to recharge.'}</p><button id="again" style="padding:10px 14px;border:0;border-radius:10px;background:#1f6feb;color:#fff;font-weight:700;cursor:pointer">Run Again</button></div>`; document.body.appendChild(panel); document.getElementById('again').addEventListener('click', ()=> location.reload());
+      }
+      // Additional scene tests (do not remove original ones above)
+      (function sceneTests(){
+        console.group('%cScene Tests','color:#9bd5ff');
+        console.assert(scene.children.includes(stormGroup), 'Storm group added to scene');
+        console.assert(scene.children.includes(shelter), 'Shelter mesh added to scene');
+        console.assert(controls && typeof controls.lock === 'function', 'Controls object exposes .lock()');
+        console.assert(typeof simplex.noise3d === 'function', 'Noise function available');
+        console.assert(renderer.getClearColor().getHexString() !== 'ffffff', 'Renderer clearColor is not white');
+        console.assert(player && scene.children.includes(player) || player===camera, 'Player object present in scene or using camera');
+        console.groupEnd();
+      })();
+      // tick() is now called when pointer lock succeeds
+    }
+  })();
+  </script>
+</body>
+</html>

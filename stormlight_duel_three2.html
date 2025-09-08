@@ -1,0 +1,431 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Stormlight Duel — Windrunner vs Heavenly One (three.js)</title>
+  <style>
+    html, body { margin:0; padding:0; height:100%; background:#0b1020; color:#e7eefc; font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial; }
+    #ui { position:fixed; inset:0; z-index:5; }
+    #topbar { position:absolute; top:8px; left:8px; right:8px; display:flex; gap:8px; align-items:center; }
+    .bar { flex:1; height:14px; background:#24304a; border-radius:8px; box-shadow: inset 0 0 0 1px rgba(255,255,255,0.07); }
+    .fill { height:100%; border-radius:8px; background: linear-gradient(90deg,#6dd6ff,#82ffd4); box-shadow:0 0 14px #6dd6ff88; width:100%; transition: width .15s linear; }
+    .fill.enemy { background:linear-gradient(90deg,#ff6d9e,#ffd682); box-shadow:0 0 14px #ff6d9e88; }
+    #labels { display:flex; justify-content:space-between; font-size:12px; opacity:.9; margin-top:4px; }
+    #help { position:absolute; right:10px; bottom:10px; background:#0e162b; border:1px solid #1c2a4a; border-radius:12px; padding:10px 12px; max-width:420px; pointer-events:auto; }
+    #help h2 { margin:0 0 6px 0; font-size:14px; letter-spacing:.2px; }
+    #help code { background:#121b33; padding:0 4px; border-radius:6px; }
+    #start { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); background:#101a34; border:1px solid #223057; border-radius:16px; padding:18px 22px; pointer-events:auto; text-align:center; box-shadow:0 10px 32px rgba(0,0,0,.4);}    
+    #start button { pointer-events:auto; background:#6dd6ff; color:#051226; border:none; padding:10px 14px; border-radius:12px; font-weight:700; cursor:pointer; }
+    #toast { position:absolute; left:50%; transform:translateX(-50%); bottom:80px; background:#111a32; border:1px solid #223057; padding:8px 12px; border-radius:10px; font-size:12px; opacity:.0; transition:opacity .3s ease; pointer-events:none; }
+    a { color:#82ffd4; text-decoration:none; }
+  </style>
+</head>
+<body>
+  <canvas id="c"></canvas>
+  <div id="ui">
+    <div id="topbar">
+      <div style="width:120px; text-align:left; font-weight:700">Radiant HP</div>
+      <div class="bar"><div id="hpRadiant" class="fill" style="width:100%"></div></div>
+      <div style="width:80px; text-align:left; font-weight:700">Stormlight</div>
+      <div class="bar" style="max-width:180px"><div id="stormlight" class="fill" style="width:100%"></div></div>
+      <div style="flex:0 0 20px"></div>
+      <div style="width:120px; text-align:right; font-weight:700">Fused HP</div>
+      <div class="bar"><div id="hpFused" class="fill enemy" style="width:100%"></div></div>
+      <div style="width:80px; text-align:right; font-weight:700">Voidlight</div>
+      <div class="bar" style="max-width:180px"><div id="voidlight" class="fill enemy" style="width:100%"></div></div>
+    </div>
+    <div id="labels"><div style="margin-left:8px">Windrunner vs Heavenly One • Third‑person</div><div style="margin-right:8px">Prototype build</div></div>
+    <div id="help">
+      <h2>Controls</h2>
+      <div style="line-height:1.5">
+        Move: <code>WASD</code> • Sprint: <code>Shift</code> • Jump: <code>Space</code> • Camera orbit: <code>Drag mouse</code> • Reset camera: <code>C</code><br/>
+        Punch: <code>1</code> • Kick: <code>2</code> • Summon/Dismiss Shardblade: <code>R</code> (ritual ~10 heartbeats) • Blade strike: <code>Left Click</code><br/>
+        Windrunner: Lash flight <code>Q</code> (toggle), Adhesion bind <code>E</code> (short‑range root)<br/>
+        Fused (AI): Aerial duels, Gravitation dives, Voidlight bolts & shockwaves
+      </div>
+      <div style="margin-top:6px; font-size:12px; opacity:.8">Canon picks: <b>Order of Windrunners</b> (Surges: Adhesion & Gravitation → Lashings) vs <b>Heavenly One (shanay‑im)</b> Fused (Surge: Gravitation). Shardblade summons typically take ten heartbeats. This is a miniature fan prototype for learning & fun.</div>
+    </div>
+    <div id="start">
+      <div style="font-size:18px; font-weight:800; margin-bottom:4px; letter-spacing:.2px">Stormlight Duel</div>
+      <div style="opacity:.85; margin-bottom:10px">Windrunner Radiant vs Heavenly One (Fused)</div>
+      <button id="go">Enter the Highstorm</button>
+    </div>
+    <div id="toast">toast</div>
+  </div>
+
+  <script type="module">
+    // -------------------------------------------------------------
+    // Stormlight Duel — Windrunner vs Heavenly One
+    // three.js single-file prototype — no external assets
+    // -------------------------------------------------------------
+    import * as THREE from 'https://unpkg.com/three@0.164.1/build/three.module.js';
+    import { OrbitControls } from 'https://unpkg.com/three@0.164.1/examples/jsm/controls/OrbitControls.js';
+
+    const canvas = document.getElementById('c');
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias:true });
+    renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+    const scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0x0b1020, 0.03);
+
+    const camera = new THREE.PerspectiveCamera(60, 1, 0.1, 2000);
+    camera.position.set(0, 6, 16);
+
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.enableDamping = true;
+    controls.enablePan = false;
+    controls.minDistance = 6; controls.maxDistance = 28;
+    controls.minPolarAngle = Math.PI*0.15; controls.maxPolarAngle = Math.PI*0.49;
+
+    const hemi = new THREE.HemisphereLight(0x87b5ff, 0x0b0d16, 1.6);
+    hemi.position.set(0,1,0);
+    scene.add(hemi);
+
+    const dir = new THREE.DirectionalLight(0xe2f1ff, 1.1);
+    dir.position.set(-8, 12, 6);
+    dir.castShadow = true;
+    dir.shadow.mapSize.set(1024,1024);
+    dir.shadow.camera.near = 1; dir.shadow.camera.far = 60;
+    scene.add(dir);
+
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+
+    // Ground — shattered-plain-ish hex tiling feel
+    const ground = new THREE.Group();
+    scene.add(ground);
+    const gmat = new THREE.MeshStandardMaterial({ color:0x10192f, roughness:0.95, metalness:0.05, emissive:0x081123, emissiveIntensity:0.25 });
+    const hex = new THREE.CylinderGeometry(1.2,1.2,0.2,6,1,true);
+    for (let x=-12; x<=12; x++){
+      for (let z=-12; z<=12; z++){
+        const m = new THREE.Mesh(hex, gmat);
+        m.position.set(x*2.1 + (z%2?1:0), 0, z*1.8);
+        m.rotation.y = Math.random()*Math.PI;
+        m.receiveShadow = true;
+        ground.add(m);
+      }
+    }
+
+    // Utility — simple RNG helpers
+    const rand = (a=1,b=0)=>Math.random()*(a-b)+b;
+    const clamp = (v,min,max)=>Math.max(min,Math.min(max,v));
+
+    // FX: additive glow plane for weapons/effects
+    const makeGlow = (hexColor, size=1, strength=1) => {
+      const g = new THREE.PlaneGeometry(size,size);
+      const m = new THREE.MeshBasicMaterial({ color:hexColor, transparent:true, opacity:0.45*strength, blending:THREE.AdditiveBlending, depthWrite:false, side:THREE.DoubleSide });
+      const mesh = new THREE.Mesh(g,m);
+      mesh.renderOrder = 2;
+      return mesh;
+    };
+
+    // Particle system (very lightweight)
+    const PCOUNT = 600;
+    const pgeo = new THREE.BufferGeometry();
+    const positions = new Float32Array(PCOUNT*3);
+    const velocities = new Float32Array(PCOUNT*3);
+    const lifetimes = new Float32Array(PCOUNT);
+    pgeo.setAttribute('position', new THREE.BufferAttribute(positions,3));
+    const pmat = new THREE.PointsMaterial({ size:0.18, color:0x7fe6ff, transparent:true, opacity:0.9, depthWrite:false, blending:THREE.AdditiveBlending });
+    const points = new THREE.Points(pgeo, pmat);
+    points.frustumCulled = false;
+    scene.add(points);
+    function spawnParticle(pos, vel, life=0.8, color=0x7fe6ff){
+      const idx = Math.floor(Math.random()*PCOUNT);
+      positions[idx*3+0]=pos.x; positions[idx*3+1]=pos.y; positions[idx*3+2]=pos.z;
+      velocities[idx*3+0]=vel.x; velocities[idx*3+1]=vel.y; velocities[idx*3+2]=vel.z;
+      lifetimes[idx]=life;
+    }
+
+    // Simple billboard sprite for hit-sparks
+    const sparkMat = new THREE.SpriteMaterial({ color:0xffffff, opacity:0.95, transparent:true, blending:THREE.AdditiveBlending });
+    function spark(pos){ const s = new THREE.Sprite(sparkMat); s.position.copy(pos); s.scale.set(0.9,0.9,0.9); scene.add(s); setTimeout(()=>scene.remove(s), 120); }
+
+    // Character factory (stylized low-geo avatar)
+    function makeAvatar(primary=0x89c9ff, emissive=0x3fdcff){
+      const grp = new THREE.Group();
+      const mat = new THREE.MeshStandardMaterial({ color: primary, roughness:0.5, metalness:0.15, emissive, emissiveIntensity:0.25 });
+      const limbMat = new THREE.MeshStandardMaterial({ color: primary, roughness:0.8, metalness:0.05, emissive:0x0, emissiveIntensity:0 });
+
+      const torso = new THREE.Mesh(new THREE.CapsuleGeometry(0.7, 1.1, 4, 8), mat); torso.castShadow = true; torso.position.y = 1.8; grp.add(torso);
+      const head  = new THREE.Mesh(new THREE.SphereGeometry(0.5, 16, 12), mat); head.position.y = 3.0; head.castShadow = true; grp.add(head);
+      const hip   = new THREE.Mesh(new THREE.BoxGeometry(0.9,0.5,0.6), limbMat); hip.position.y = 1.2; hip.castShadow = true; grp.add(hip);
+      const lArm = new THREE.Mesh(new THREE.CapsuleGeometry(0.22, 0.8, 4, 8), limbMat); lArm.position.set(-0.9, 2.1, 0); lArm.castShadow=true; grp.add(lArm);
+      const rArm = lArm.clone(); rArm.position.x = 0.9; grp.add(rArm);
+      const lLeg = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 1.0, 4, 8), limbMat); lLeg.position.set(-0.35, 0.5, 0); lLeg.castShadow=true; grp.add(lLeg);
+      const rLeg = lLeg.clone(); rLeg.position.x = 0.35; grp.add(rLeg);
+
+      grp.userData.limbs = { head, torso, lArm, rArm, lLeg, rLeg };
+      return grp;
+    }
+
+    function makeShardblade(color=0x9fe2ff){
+      // Slightly tapered long blade with additive halo
+      const shape = new THREE.Shape();
+      shape.moveTo(0,0); shape.lineTo(0.15,0.2); shape.lineTo(0.1,5.2); shape.lineTo(0.02,6.0); shape.lineTo(-0.02,6.0); shape.lineTo(-0.1,5.2); shape.lineTo(-0.15,0.2); shape.lineTo(0,0);
+      const geo = new THREE.ExtrudeGeometry(shape, { depth:0.08, bevelEnabled:true, bevelThickness:0.02, bevelSize:0.02, bevelSegments:1 });
+      geo.center();
+      const mat = new THREE.MeshStandardMaterial({ color, metalness:0.85, roughness:0.15, emissive:color, emissiveIntensity:0.25 });
+      const blade = new THREE.Mesh(geo, mat); blade.castShadow = true; blade.scale.set(0.9,0.9,0.9);
+      const halo = makeGlow(color, 6.2, 0.9); halo.rotation.x = Math.PI/2; halo.position.y = 0.4; blade.add(halo);
+      const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.12,0.12,0.8,8), new THREE.MeshStandardMaterial({ color:0x22324b, metalness:0.5, roughness:0.7 }));
+      hilt.position.set(0,-2.4,0); blade.add(hilt);
+      blade.userData.isBlade = true;
+      return blade;
+    }
+
+    // Stats & UI
+    const hpRadiantEl = document.getElementById('hpRadiant');
+    const hpFusedEl   = document.getElementById('hpFused');
+    const stormEl     = document.getElementById('stormlight');
+    const voidEl      = document.getElementById('voidlight');
+    const toastEl     = document.getElementById('toast');
+    function toast(t){ toastEl.textContent=t; toastEl.style.opacity = 1; setTimeout(()=>toastEl.style.opacity=0, 1600); }
+
+    // Character controllers
+    class Fighter {
+      constructor(opts){
+        Object.assign(this, { pos:new THREE.Vector3(), vel:new THREE.Vector3(), yaw:0, speed:6, sprint:10, jump:6, gravity:16, grounded:false, flying:false, maxHP:100, hp:100, resource:100, maxResource:100, resourceName:'Light', team:'neutral', weapon:null, weaponOut:false, cooldowns:{} });
+        this.mesh = makeAvatar(opts.color, opts.emissive);
+        this.mesh.position.copy(opts.position||new THREE.Vector3());
+        scene.add(this.mesh);
+        this.team = opts.team;
+        this.name = opts.name||'fighter';
+        this.resourceName = opts.resourceName||this.resourceName;
+        this.onStrike = ()=>{};
+        this.bounding = new THREE.Sphere(this.mesh.position, 0.9);
+      }
+      takeDamage(d){ this.hp = clamp(this.hp - d, 0, this.maxHP); if(this.hp<=0){ this.die(); } }
+      die(){ toast(`${this.name} falls`); this.vel.set(0,0,0); this.dead=true; }
+      summonBlade(){ if(this.weaponOut||this.cooldowns.summon) return; this.cooldowns.summon = 1; toast('Summoning Shardblade… ten heartbeats');
+        // 10 heartbeats ≈ ~8–10s. We'll do 9s for pacing.
+        setTimeout(()=>{ if(this.dead) return; this.weapon = makeShardblade(this.team==='radiant'?0x9fe2ff:0xffa0b8); this.mesh.userData.limbs.rArm.add(this.weapon); this.weapon.position.set(0,-0.2,0.4); this.weapon.rotation.set(0.2,Math.PI/2,0); this.weaponOut=true; toast('Shardblade in hand.'); }, 9000);
+      }
+      dismissBlade(){ if(!this.weaponOut) return; if(this.weapon && this.weapon.parent) this.weapon.parent.remove(this.weapon); this.weapon=null; this.weaponOut=false; toast('Blade dismissed'); }
+      punch(target){ this.attack('punch', target, 7, 0.25, 0.4); }
+      kick(target){ this.attack('kick', target, 10, 0.35, 0.6); }
+      bladeStrike(target){ if(!this.weaponOut) return; this.attack('blade', target, 18, 0.45, 0.55, true); }
+      attack(kind, target, dmg, reach, arc, sharp=false){ if(this.cooldowns[kind]) return; this.cooldowns[kind]=1; setTimeout(()=>delete this.cooldowns[kind], kind==='blade'?420:300);
+        // Simple reach/arc check
+        const forward = new THREE.Vector3(Math.sin(this.yaw),0,Math.cos(this.yaw));
+        const toT = new THREE.Vector3().subVectors(target.mesh.position, this.mesh.position); const dist = toT.length();
+        if(dist<2.2+(sharp?0.9:0) && forward.angleTo(new THREE.Vector3(toT.x,0,toT.z)) < arc){
+          target.takeDamage(dmg);
+          const hitPos = target.mesh.position.clone().add(new THREE.Vector3(0,1.5,0));
+          spark(hitPos); for(let i=0;i<14;i++) spawnParticle(hitPos, new THREE.Vector3(rand(.8,-.8), rand(1.6,.2), rand(.8,-.8)), .6);
+          if(this.onStrike) this.onStrike(kind, target);
+        }
+      }
+      physics(dt){
+        if(!this.flying){ this.vel.y -= this.gravity*dt; }
+        this.mesh.position.addScaledVector(this.vel, dt);
+        // ground check
+        if(this.mesh.position.y<=1.0){ this.mesh.position.y=1.0; this.vel.y=0; this.grounded=true; } else this.grounded=false;
+        this.bounding.center.copy(this.mesh.position).y += 1.2;
+      }
+    }
+
+    // Player — Windrunner (Adhesion + Gravitation)
+    const player = new Fighter({ color:0x8cd7ff, emissive:0x2dd9ff, team:'radiant', name:'Windrunner', resourceName:'Stormlight', position:new THREE.Vector3(0,1,0) });
+    player.maxResource = 120; player.resource = 120;
+
+    // Enemy — Heavenly One (Fused, Gravitation only)
+    const enemy = new Fighter({ color:0xff9db9, emissive:0xff6db2, team:'fused', name:'Heavenly One', resourceName:'Voidlight', position:new THREE.Vector3(14,1,-6) });
+    enemy.maxResource = 120; enemy.resource = 120; enemy.speed = 6.8; enemy.jump=7.5;
+
+    // Simple HUD update
+    function updateHUD(){
+      hpRadiantEl.style.width = `${(player.hp/player.maxHP)*100}%`;
+      stormEl.style.width     = `${(player.resource/player.maxResource)*100}%`;
+      hpFusedEl.style.width   = `${(enemy.hp/enemy.maxHP)*100}%`;
+      voidEl.style.width      = `${(enemy.resource/enemy.maxResource)*100}%`;
+    }
+
+    // Windrunner powers
+    player.lashOn = false;
+    function toggleLash(){
+      if(player.resource<6) return toast('Out of Stormlight');
+      player.lashOn = !player.lashOn; player.flying = player.lashOn; toast(player.lashOn?'Basic Lashing: flight on':'Flight off');
+      if(player.lashOn){ for(let i=0;i<40;i++) spawnParticle(player.mesh.position.clone().add(new THREE.Vector3(rand(1,-1),rand(1,0),rand(1,-1))), new THREE.Vector3(rand(.4,-.4),rand(1.6,.6),rand(.4,-.4)), 1.0); }
+    }
+    function adhesionBind(){
+      // Short range root (Full Lashing-inspired). Costs Stormlight
+      if(player.resource<14) return toast('Not enough Stormlight');
+      const dist = player.mesh.position.distanceTo(enemy.mesh.position);
+      if(dist>5) return toast('Too far to bind');
+      player.resource = clamp(player.resource-14,0,player.maxResource);
+      enemy.rooted = true; toast('Adhesion bind!');
+      const link = new THREE.Mesh(new THREE.CylinderGeometry(0.06,0.06,dist, 8,1,true), new THREE.MeshBasicMaterial({ color:0x8be8ff, transparent:true, opacity:0.7, blending:THREE.AdditiveBlending }));
+      link.rotation.z = Math.PI/2; scene.add(link);
+      const a = player.mesh.position.clone(); const b = enemy.mesh.position.clone();
+      const mid = a.clone().lerp(b, 0.5); link.position.copy(mid); link.lookAt(b); link.rotateX(Math.PI/2);
+      setTimeout(()=>{ scene.remove(link); enemy.rooted=false; }, 1800);
+    }
+
+    // Heavenly One AI (Gravitation flight duelist)
+    const ai = { state:'idle', t:0 };
+    function enemyAI(dt){
+      if(enemy.dead||player.dead) return;
+      ai.t += dt;
+      const toPlayer = new THREE.Vector3().subVectors(player.mesh.position, enemy.mesh.position);
+      const dist = toPlayer.length();
+      const forward = toPlayer.clone().normalize();
+
+      // Flight pattern — hover, circle, dive
+      enemy.flying = true; // Heavenly Ones live in the air
+      const hoverHeight = 5 + Math.sin(performance.now()*0.001)*1.0;
+      const targetPos = player.mesh.position.clone().add(new THREE.Vector3(Math.sin(ai.t*0.8)*6, hoverHeight, Math.cos(ai.t*0.8)*6));
+      const steer = new THREE.Vector3().subVectors(targetPos, enemy.mesh.position).multiplyScalar(0.6);
+      enemy.vel.x += clamp(steer.x, -10, 10) * dt;
+      enemy.vel.z += clamp(steer.z, -10, 10) * dt;
+      enemy.vel.y += clamp((targetPos.y - enemy.mesh.position.y), -10, 10) * 0.9 * dt;
+
+      enemy.yaw = Math.atan2(forward.x, forward.z);
+      // Occasional dive attack if Voidlight allows
+      if(enemy.resource>18 && ai.t%4<0.016){
+        // Gravitation dive: burst toward player
+        const dir = forward.clone().multiplyScalar(34);
+        enemy.vel.addScaledVector(dir, dt*3);
+        enemy.resource -= 8;
+        // Shockwave on pass-by
+        if(dist<2.8){ player.takeDamage(12); for(let i=0;i<30;i++) spawnParticle(player.mesh.position, new THREE.Vector3(rand(1.2,-1.2),rand(1.0,-.2),rand(1.2,-1.2)), .7, 0xff8bb3); }
+      }
+      // Ranged Voidlight bolts
+      if(enemy.resource>10 && dist>6 && ai.t%2.5<0.016){
+        fireBolt(enemy, player, 0xff6db2);
+        enemy.resource -= 6;
+      }
+      // Blade threat reaction
+      if(player.weaponOut && dist<2.5 && Math.random()<0.04){ enemy.kick(player); }
+    }
+
+    // Projectiles
+    const projectiles = [];
+    function fireBolt(from, to, color){
+      const geo = new THREE.SphereGeometry(0.16, 8, 6);
+      const mat = new THREE.MeshBasicMaterial({ color, transparent:true, opacity:0.95, blending:THREE.AdditiveBlending });
+      const m = new THREE.Mesh(geo, mat); m.position.copy(from.mesh.position).y += 1.6; scene.add(m);
+      const vel = new THREE.Vector3().subVectors(to.mesh.position, m.position).normalize().multiplyScalar(16);
+      projectiles.push({ m, vel, ttl:3, dmg:8, team:from.team });
+    }
+
+    // Input
+    const keys = new Set();
+    window.addEventListener('keydown', (e)=>{ keys.add(e.key.toLowerCase()); });
+    window.addEventListener('keyup',   (e)=>{ keys.delete(e.key.toLowerCase()); });
+    window.addEventListener('blur', ()=>keys.clear());
+
+    // Mouse
+    renderer.domElement.addEventListener('mousedown', (e)=>{
+      if(e.button===0){ player.bladeStrike(enemy); }
+    });
+
+    // Camera reset
+    window.addEventListener('keydown', (e)=>{ if(e.key.toLowerCase()==='c'){ controls.reset(); controls.target.copy(player.mesh.position); } });
+
+    // Start button
+    document.getElementById('go').addEventListener('click', ()=>{
+      document.getElementById('start').style.display='none';
+      animate(0);
+      toast('Proving ground engaged');
+    });
+
+    // Gameplay helpers
+    function moveCharacter(ch, dt){
+      // WASD relative to camera azimuth
+      const camDir = new THREE.Vector3(); camera.getWorldDirection(camDir); camDir.y=0; camDir.normalize();
+      const camRight = new THREE.Vector3().crossVectors(camDir, new THREE.Vector3(0,1,0)).normalize().multiplyScalar(-1);
+      let dir = new THREE.Vector3();
+      const spd = (keys.has('shift')?ch.sprint:ch.speed);
+      if(keys.has('w')) dir.add(camDir);
+      if(keys.has('s')) dir.addScaledVector(camDir,-1);
+      if(keys.has('a')) dir.addScaledVector(camRight,1);
+      if(keys.has('d')) dir.addScaledVector(camRight,-1);
+      if(dir.lengthSq()>0){ dir.normalize(); ch.vel.x = THREE.MathUtils.damp(ch.vel.x, dir.x*spd, 6, dt); ch.vel.z = THREE.MathUtils.damp(ch.vel.z, dir.z*spd, 6, dt); ch.yaw = Math.atan2(dir.x, dir.z); } else { ch.vel.x = THREE.MathUtils.damp(ch.vel.x, 0, 6, dt); ch.vel.z = THREE.MathUtils.damp(ch.vel.z, 0, 6, dt); }
+      if(keys.has(' ')) { if(ch.grounded && !ch.flying){ ch.vel.y = ch.jump; ch.grounded=false; } }
+      // Turn avatar to yaw
+      ch.mesh.rotation.y = THREE.MathUtils.damp(ch.mesh.rotation.y, ch.yaw, 8, dt);
+    }
+
+    // Keybinds
+    window.addEventListener('keydown', (e)=>{
+      const k = e.key.toLowerCase();
+      if(k==='1') player.punch(enemy);
+      if(k==='2') player.kick(enemy);
+      if(k==='r'){ if(player.weaponOut) player.dismissBlade(); else player.summonBlade(); }
+      if(k==='q'){ toggleLash(); }
+      if(k==='e'){ adhesionBind(); }
+    });
+
+    // Strike callbacks: leaky FX
+    player.onStrike = (kind)=>{ if(kind==='blade'){ for(let i=0;i<30;i++) spawnParticle(player.mesh.position.clone().add(new THREE.Vector3(0,1.8,0)), new THREE.Vector3(rand(1,-1), rand(1.4, .4), rand(1,-1)), .8); } };
+    enemy.onStrike  = ()=>{ for(let i=0;i<20;i++) spawnParticle(enemy.mesh.position.clone().add(new THREE.Vector3(0,1.8,0)), new THREE.Vector3(rand(1,-1), rand(1.2, .4), rand(1,-1)), .7, 0xff8bb3); };
+
+    // Blade ambient jitter
+    setInterval(()=>{ if(player.weaponOut && player.weapon){ player.weapon.rotation.z += rand(0.04,-0.04); } }, 180);
+
+    // Resize
+    function resize(){ const w = window.innerWidth, h = window.innerHeight; renderer.setSize(w,h,false); camera.aspect = w/h; camera.updateProjectionMatrix(); }
+    window.addEventListener('resize', resize); resize();
+
+    // Main loop
+    let last=0; function animate(t){ const dt = Math.min((t-last)/1000, 0.033); last=t;
+      controls.target.copy(player.mesh.position).y += 1.5; controls.update();
+      // Regens
+      if(player.lashOn){ player.resource = clamp(player.resource - 12*dt, 0, player.maxResource); player.vel.y += 14*dt; // upward bias while lashing
+        // trailing flight sparkles
+        for(let i=0;i<2;i++) spawnParticle(player.mesh.position.clone().add(new THREE.Vector3(rand(0.5,-0.5), rand(0.5,0), rand(0.5,-0.5))), new THREE.Vector3(rand(.4,-.4), rand(.8, .2), rand(.4,-.4)), .6);
+      } else { player.resource = clamp(player.resource + 4.0*dt, 0, player.maxResource); }
+      enemy.resource = clamp(enemy.resource + 3.5*dt, 0, enemy.maxResource);
+
+      // Inputs & physics
+      moveCharacter(player, dt);
+      player.physics(dt);
+      enemyAI(dt);
+      enemy.physics(dt);
+
+      // Projectiles update
+      for(let i=projectiles.length-1;i>=0;i--){ const p = projectiles[i]; p.m.position.addScaledVector(p.vel, dt); p.ttl -= dt; if(p.ttl<=0){ scene.remove(p.m); projectiles.splice(i,1); continue; } // hit test
+        const target = (p.team==='radiant')?enemy:player; const d = p.m.position.distanceTo(target.mesh.position.clone().add(new THREE.Vector3(0,1.2,0))); if(d<1.2){ target.takeDamage(p.dmg); spark(p.m.position); scene.remove(p.m); projectiles.splice(i,1); }
+      }
+
+      // Particles
+      for(let i=0;i<PCOUNT;i++){
+        if(lifetimes[i]>0){ lifetimes[i]-=dt; positions[i*3+0]+=velocities[i*3+0]*dt; positions[i*3+1]+=velocities[i*3+1]*dt; positions[i*3+2]+=velocities[i*3+2]*dt; if(lifetimes[i]<=0){ positions[i*3+1] = -9999; } }
+      }
+      points.geometry.attributes.position.needsUpdate = true;
+
+      // Shallow end-game check
+      if(enemy.hp<=0 && !enemy.dead){ enemy.dead=true; toast('Victory! The Heavenly One falls (for now)…'); }
+      if(player.hp<=0 && !player.dead){ player.dead=true; toast('Defeat! Your Stormlight fades…'); }
+
+      // UI
+      updateHUD();
+
+      renderer.render(scene,camera);
+      requestAnimationFrame(animate);
+    }
+
+    // Theming foggy sky
+    const skyGeo = new THREE.SphereGeometry(800, 24, 16);
+    const skyMat = new THREE.ShaderMaterial({ side:THREE.BackSide, transparent:true, uniforms:{ top:{value:new THREE.Color(0x10243f)}, bottom:{value:new THREE.Color(0x050a16)}, offset:{value:0.0}, exponent:{value:0.8} }, vertexShader:`varying vec3 vWorldPosition; void main(){ vec4 v = modelMatrix * vec4(position,1.0); vWorldPosition = v.xyz; gl_Position = projectionMatrix * viewMatrix * v; }`, fragmentShader:`varying vec3 vWorldPosition; uniform vec3 top; uniform vec3 bottom; uniform float offset; uniform float exponent; void main(){ float h = normalize(vWorldPosition + offset).y; float f = max(pow(max(h,0.0), exponent), 0.0); gl_FragColor = vec4(mix(bottom, top, f), 0.96); }` });
+    const sky = new THREE.Mesh(skyGeo, skyMat); scene.add(sky);
+
+    // Subtle highstorm streaks overhead (vibes)
+    const streaks = new THREE.Group(); scene.add(streaks);
+    for(let i=0;i<40;i++){
+      const g = new THREE.PlaneGeometry(rand(1.4,.6), rand(0.03, 0.01));
+      const m = new THREE.MeshBasicMaterial({ color:0x7fcfff, transparent:true, opacity:rand(0.5,0.2), blending:THREE.AdditiveBlending, depthWrite:false });
+      const p = new THREE.Mesh(g,m); p.position.set(rand(40,-40), rand(14,9), rand(40,-40)); p.rotation.x = -Math.PI/2; streaks.add(p);
+    }
+    setInterval(()=>{ streaks.children.forEach(p=>{ p.position.x += rand(0.6,-0.6); p.position.z += rand(0.6,-0.6); p.material.opacity = clamp(p.material.opacity + rand(0.1,-0.1), 0.08, 0.6); }); }, 180);
+
+    // Tiny quality-of-life: keep camera focused on player
+    setInterval(()=>{ controls.target.copy(player.mesh.position).y += 1.5; }, 1500);
+
+    // Expose globals for debugging if needed
+    window.THREE = THREE; window.scene = scene; window.player = player; window.enemy = enemy; window.fireBolt = fireBolt;
+
+  </script>
+</body>
+</html>

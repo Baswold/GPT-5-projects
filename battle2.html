@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Stormlight Battle - Working Version</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background: #0b1020;
+            color: #e7eefc;
+            font-family: Arial, sans-serif;
+            overflow: hidden;
+        }
+        
+        #gameCanvas {
+            display: block;
+            width: 100vw;
+            height: 100vh;
+        }
+        
+        #ui {
+            position: fixed;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            z-index: 1000;
+        }
+        
+        #startScreen {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            text-align: center;
+            background: rgba(16, 26, 52, 0.95);
+            border: 2px solid #223057;
+            border-radius: 15px;
+            padding: 30px;
+            pointer-events: auto;
+        }
+        
+        #startButton {
+            background: #6dd6ff;
+            color: #051226;
+            border: none;
+            padding: 15px 30px;
+            border-radius: 10px;
+            font-size: 18px;
+            font-weight: bold;
+            cursor: pointer;
+            margin-top: 15px;
+        }
+        
+        #startButton:hover {
+            background: #5bc5ee;
+        }
+        
+        #healthBars {
+            position: absolute;
+            top: 20px;
+            left: 50%;
+            transform: translateX(-50%);
+            display: flex;
+            gap: 40px;
+            pointer-events: auto;
+        }
+        
+        .healthBar {
+            background: #24304a;
+            width: 200px;
+            height: 20px;
+            border-radius: 10px;
+            overflow: hidden;
+        }
+        
+        .healthFill {
+            height: 100%;
+            background: linear-gradient(90deg, #6dd6ff, #82ffd4);
+            width: 100%;
+            transition: width 0.3s;
+        }
+        
+        .enemyHealth {
+            background: linear-gradient(90deg, #ff6d9e, #ffd682);
+        }
+        
+        #controls {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            background: rgba(14, 22, 43, 0.9);
+            padding: 15px;
+            border-radius: 10px;
+            font-size: 12px;
+            pointer-events: auto;
+        }
+        
+        #gameStatus {
+            position: absolute;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 24px;
+            font-weight: bold;
+            text-align: center;
+            display: none;
+            pointer-events: auto;
+        }
+    </style>
+</head>
+<body>
+    <canvas id="gameCanvas"></canvas>
+    
+    <div id="ui">
+        <div id="startScreen">
+            <h2>Stormlight Battle</h2>
+            <p>Windrunner vs Heavenly One</p>
+            <button id="startButton">Start Battle</button>
+        </div>
+        
+        <div id="healthBars" style="display: none;">
+            <div>
+                <div style="margin-bottom: 5px;">Windrunner</div>
+                <div class="healthBar">
+                    <div id="playerHealth" class="healthFill"></div>
+                </div>
+            </div>
+            <div>
+                <div style="margin-bottom: 5px;">Heavenly One</div>
+                <div class="healthBar">
+                    <div id="enemyHealth" class="healthFill enemyHealth"></div>
+                </div>
+            </div>
+        </div>
+        
+        <div id="controls" style="display: none;">
+            <strong>Controls:</strong><br>
+            Move: WASD<br>
+            Attack: SPACE<br>
+            Camera: Mouse
+        </div>
+        
+        <div id="gameStatus"></div>
+    </div>
+
+    <script src="https://unpkg.com/three@0.164.1/build/three.min.js"></script>
+    <script src="https://unpkg.com/three@0.164.1/examples/js/controls/OrbitControls.js"></script>
+    
+    <script>
+        // Game state
+        let gameStarted = false;
+        let scene, camera, renderer, controls;
+        let player, enemy;
+        let playerHealth = 100, enemyHealth = 100;
+        
+        // DOM elements
+        const startScreen = document.getElementById('startScreen');
+        const startButton = document.getElementById('startButton');
+        const healthBars = document.getElementById('healthBars');
+        const controlsDiv = document.getElementById('controls');
+        const gameStatus = document.getElementById('gameStatus');
+        const playerHealthBar = document.getElementById('playerHealth');
+        const enemyHealthBar = document.getElementById('enemyHealth');
+        const canvas = document.getElementById('gameCanvas');
+        
+        // Input handling
+        const keys = {};
+        
+        window.addEventListener('keydown', (e) => {
+            keys[e.code] = true;
+        });
+        
+        window.addEventListener('keyup', (e) => {
+            keys[e.code] = false;
+        });
+        
+        // Initialize Three.js scene
+        function initScene() {
+            console.log('Initializing scene...');
+            
+            // Scene setup
+            scene = new THREE.Scene();
+            scene.background = new THREE.Color(0x87ceeb); // Sky blue for testing
+            
+            console.log('Scene created');
+            
+            // Camera setup
+            camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+            camera.position.set(0, 5, 10);
+            camera.lookAt(0, 0, 0);
+            
+            console.log('Camera created at position:', camera.position);
+            
+            // Renderer setup
+            renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true });
+            renderer.setSize(window.innerWidth, window.innerHeight);
+            renderer.setClearColor(0x87ceeb); // Sky blue
+            
+            console.log('Renderer created, size:', window.innerWidth, 'x', window.innerHeight);
+            
+            // Controls
+            controls = new THREE.OrbitControls(camera, renderer.domElement);
+            controls.target.set(0, 0, 0);
+            controls.update();
+            
+            console.log('Controls created');
+            
+            // Lighting - Make it brighter and simpler
+            const ambientLight = new THREE.AmbientLight(0xffffff, 1.0);
+            scene.add(ambientLight);
+            
+            const directionalLight = new THREE.DirectionalLight(0xffffff, 1.0);
+            directionalLight.position.set(5, 10, 5);
+            scene.add(directionalLight);
+            
+            console.log('Lighting added');
+            
+            // Ground - Make it more visible
+            const groundGeometry = new THREE.PlaneGeometry(20, 20);
+            const groundMaterial = new THREE.MeshBasicMaterial({ color: 0x228b22 }); // Green ground
+            const ground = new THREE.Mesh(groundGeometry, groundMaterial);
+            ground.rotation.x = -Math.PI / 2;
+            scene.add(ground);
+            
+            console.log('Ground added');
+            
+            // Create characters
+            createCharacters();
+            
+            console.log('Scene initialization complete');
+            
+            // Test render immediately
+            renderer.render(scene, camera);
+            console.log('Test render completed');
+        }
+        
+        function createCharacters() {
+            console.log('Creating characters...');
+            
+            // Player (Windrunner) - Blue figure (using basic material for visibility)
+            const playerGeometry = new THREE.BoxGeometry(1, 2, 0.5); // Use box for testing
+            const playerMaterial = new THREE.MeshBasicMaterial({ color: 0x0066ff }); // Bright blue
+            player = new THREE.Mesh(playerGeometry, playerMaterial);
+            player.position.set(-3, 1, 0);
+            scene.add(player);
+            
+            console.log('Player created at:', player.position);
+            
+            // Enemy (Heavenly One) - Red figure
+            const enemyGeometry = new THREE.BoxGeometry(1, 2, 0.5); // Use box for testing
+            const enemyMaterial = new THREE.MeshBasicMaterial({ color: 0xff0066 }); // Bright red
+            enemy = new THREE.Mesh(enemyGeometry, enemyMaterial);
+            enemy.position.set(3, 1, 0);
+            scene.add(enemy);
+            
+            console.log('Enemy created at:', enemy.position);
+            
+            // Add a test cube to make sure something renders
+            const testGeometry = new THREE.BoxGeometry(1, 1, 1);
+            const testMaterial = new THREE.MeshBasicMaterial({ color: 0xffff00 }); // Yellow
+            const testCube = new THREE.Mesh(testGeometry, testMaterial);
+            testCube.position.set(0, 2, 0);
+            scene.add(testCube);
+            
+            console.log('Test cube added at:', testCube.position);
+            console.log('Scene now has', scene.children.length, 'objects');
+        }
+        
+        function updateHealthBars() {
+            playerHealthBar.style.width = `${playerHealth}%`;
+            enemyHealthBar.style.width = `${enemyHealth}%`;
+        }
+        
+        function checkGameEnd() {
+            if (playerHealth <= 0) {
+                gameStatus.textContent = "Defeat! The Heavenly One wins!";
+                gameStatus.style.display = 'block';
+                return true;
+            } else if (enemyHealth <= 0) {
+                gameStatus.textContent = "Victory! The Windrunner wins!";
+                gameStatus.style.display = 'block';
+                return true;
+            }
+            return false;
+        }
+        
+        function handleMovement() {
+            const moveSpeed = 0.1;
+            
+            if (keys['KeyW']) player.position.z -= moveSpeed;
+            if (keys['KeyS']) player.position.z += moveSpeed;
+            if (keys['KeyA']) player.position.x -= moveSpeed;
+            if (keys['KeyD']) player.position.x += moveSpeed;
+            
+            // Simple attack
+            if (keys['Space']) {
+                const distance = player.position.distanceTo(enemy.position);
+                if (distance < 3) {
+                    enemyHealth = Math.max(0, enemyHealth - 0.5);
+                }
+            }
+        }
+        
+        function enemyAI() {
+            // Simple enemy AI - move towards player and attack
+            const direction = new THREE.Vector3();
+            direction.subVectors(player.position, enemy.position).normalize();
+            
+            enemy.position.add(direction.multiplyScalar(0.02));
+            
+            // Enemy attack
+            const distance = enemy.position.distanceTo(player.position);
+            if (distance < 2.5 && Math.random() < 0.01) {
+                playerHealth = Math.max(0, playerHealth - 2);
+            }
+        }
+        
+        function animate() {
+            if (!gameStarted) return;
+            
+            handleMovement();
+            enemyAI();
+            updateHealthBars();
+            
+            if (checkGameEnd()) {
+                return; // Stop the game loop
+            }
+            
+            controls.update();
+            renderer.render(scene, camera);
+            requestAnimationFrame(animate);
+        }
+        
+        function startGame() {
+            console.log('Start button clicked!');
+            
+            if (gameStarted) return;
+            
+            // Hide start screen
+            startScreen.style.display = 'none';
+            
+            // Show game UI
+            healthBars.style.display = 'flex';
+            controlsDiv.style.display = 'block';
+            
+            // Initialize and start the game
+            initScene();
+            gameStarted = true;
+            
+            console.log('Game started, beginning animation loop...');
+            animate();
+        }
+        
+        // Handle window resize
+        function onWindowResize() {
+            if (camera && renderer) {
+                camera.aspect = window.innerWidth / window.innerHeight;
+                camera.updateProjectionMatrix();
+                renderer.setSize(window.innerWidth, window.innerHeight);
+            }
+        }
+        
+        window.addEventListener('resize', onWindowResize);
+        
+        // Attach start button event listener
+        console.log('Setting up start button...');
+        startButton.addEventListener('click', startGame);
+        
+        console.log('Page loaded and ready!');
+    </script>
+</body>
+</html>
